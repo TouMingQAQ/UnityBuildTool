@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <meta name="theme-color" content="#090d19" />
+    <meta name="theme-color" content="#070a12" />
     <title>构建工作台 · UnityBuildTool</title>
     <link rel="stylesheet" href="/user.css" />
     <script src="/user.js" defer></script>
@@ -12,22 +12,26 @@
     <div class="workspace-glow" aria-hidden="true"></div>
     <header class="site-header">
       <a class="brand" href="#" data-project-home
-        ><span class="brand-icon">T</span>UnityBuildTool<span class="brand-tag"
+        ><span class="brand-icon" aria-hidden="true">T</span>UnityBuildTool<span class="brand-tag"
           >BUILD STUDIO</span
         ></a
       >
-      <div class="connection">
+      <div class="connection" aria-live="polite">
         <span id="connection-dot" class="status-dot"></span
         ><span id="connection-label">连接中</span>
       </div>
     </header>
     <main class="workspace-main">
       <div class="page-heading">
-        <div>
+        <div class="page-heading-copy">
           <div class="eyebrow">构建工作台</div>
           <h1 data-project-name>正在加载项目…</h1>
+          <p>选择构建目标，实时查看进度，完成后直接下载产物。</p>
         </div>
-
+        <div class="workspace-route">
+          <span>项目地址</span>
+          <code data-project-route>/p/…</code>
+        </div>
       </div>
       <div id="notice" class="notice" role="alert" hidden></div>
       <div class="workspace-grid">
@@ -46,7 +50,8 @@
           </div>
           <div id="groups" class="group-list"></div>
           <div class="selection-actions">
-            <span id="selected-count">已选 0 个目标</span
+            <span id="selected-count" aria-live="polite"
+              >已选 <strong id="selected-count-value">0</strong> 个目标</span
             ><button id="select-all" class="text-button" type="button">
               全选
             </button>
@@ -61,20 +66,35 @@
             <p>按选中顺序依次构建，运行期间请勿重复提交。</p>
           </div>
         </section>
-        <section class="panel monitor-panel" aria-labelledby="monitor-title">
+        <section
+          id="monitor-panel"
+          class="panel monitor-panel"
+          aria-labelledby="monitor-title"
+          aria-busy="false"
+        >
           <div class="panel-heading">
             <div>
               <span class="section-index">02</span>
               <h2 id="monitor-title">构建进行时</h2>
             </div>
-            <span id="job-state" class="pill">待命</span>
+            <span id="job-state" class="pill" data-status="idle">待命</span>
           </div>
-          <div class="progress-summary">
+          <div id="progress-summary" class="progress-summary">
             <div class="progress-heading">
               <span id="job-title">准备好，开启一次新构建</span
               ><strong id="job-percent">—</strong>
             </div>
-            <div class="progress-track"><div id="progress-bar"></div></div>
+            <div
+              id="progress-track"
+              class="progress-track"
+              role="progressbar"
+              aria-label="构建进度"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              aria-valuenow="0"
+            >
+              <div id="progress-bar"></div>
+            </div>
             <div class="progress-meta">
               <span id="job-stage">选择左侧目标后开始</span
               ><button

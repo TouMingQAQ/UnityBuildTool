@@ -83,8 +83,12 @@ Unity.exe -batchmode -nographics -quit \
   [-androidBuildKind apk|aab|gradleProject] \   # 安卓构建目标（默认 apk；gradleProject = 导出 Android Studio 工程）
   [-keystoreName KeyStore/user.keystore] [-keystoreAlias key] \
   [-keystorePass <密码>] [-keyaliasPass <密码>] [-versionCode <构建号>] \
+  [-iosSigningStyle automatic|manual] [-iosTeamId <Team ID>] \
+  [-iosSigningIdentity <证书名称>] [-iosProvisioningProfile <描述文件名称或 UUID>] \
   -logFile <日志路径>
 ```
+
+iOS 目标会导出 Xcode 工程目录。可选择自动签名，或设置 Team ID、Apple Distribution 证书身份和 Provisioning Profile 名称/UUID；手动签名时描述文件应用于 Unity 主 App target。证书需安装在 macOS 构建机的钥匙串中，导出工程后由 Xcode 完成归档和 IPA 导出。
 
 不传 `-profilePath` 时（Unity 2023 及更早无 Build Profile），插件使用经典 `BuildPipeline.BuildPlayer`，场景取自工程 `EditorBuildSettings`，目标取自 `-wallpaperTarget` 或当前激活目标。后端仅传入 `-outputDirectory`；成功后插件在输出目录写入 `build-result.json`，包含实际产物绝对路径 `outputPath`、产品名称 `productName`、版本 `version`、解析后的 `target`/`targetName` 与 `versionCode`。后端据此验证和归档，APK/AAB 保留原文件名。已有 CI 仍可使用 `-outputPath` 指定完整路径。
 

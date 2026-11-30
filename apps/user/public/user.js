@@ -12,6 +12,9 @@
   document.querySelectorAll("[data-project-workspace]").forEach((link) => {
     link.href = projectHome ? `${projectHome}/workspace` : "#";
   });
+  document.querySelectorAll("[data-project-route]").forEach((el) => {
+    el.textContent = projectHome || "/p/…";
+  });
   function setProject(project) {
     const name = project && (project.name || project.slug) || slug;
     document.querySelectorAll("[data-project-name]").forEach((el) => {
@@ -129,7 +132,7 @@
   }
   function renderSelection() {
     const blocked = !canSubmit() || state.submitting || state.catalogLoading;
-    $("selected-count").textContent = `已选 ${state.selected.size} 个目标`;
+    $("selected-count-value").textContent = String(state.selected.size);
     $("build").disabled = blocked || !state.statusKnown || !state.selected.size;
     $("build").textContent = state.submitting
       ? "正在提交…"
@@ -156,18 +159,27 @@
       .querySelectorAll("button")
       .forEach((button) => {
         button.disabled = blocked;
+        const ids = JSON.parse(button.dataset.nodeIds || "[]");
+        const count = ids.filter((id) => state.selected.has(id)).length;
+        const all = !!ids.length && count === ids.length;
+        button.classList.toggle("is-active", all);
+        button.classList.toggle("is-partial", count > 0 && !all);
+        button.setAttribute("aria-pressed", all ? "true" : "false");
+        button.setAttribute(
+          "aria-label",
+          `${button.dataset.groupName || "分组"}：已选 ${count} / ${ids.length} 个目标`,
+        );
+        const counter = button.querySelector(".group-count");
+        if (counter) counter.textContent = `${count}/${ids.length}`;
       });
   }
   function renderCatalog() {
     $("catalog").replaceChildren();
     $("groups").replaceChildren();
     state.groups.forEach((group) => {
-      const button = element(
-        "button",
-        "group-button",
-        group.name || "未命名分组",
-      );
+      const button = element("button", "group-button");
       button.type = "button";
+      button.dataset.groupName = group.name || "未命名分组";
       button.addEventListener("click", () => {
         const ids = (group.nodeIds || []).filter((id) =>
           state.nodes.some((node) => node.id === id),
@@ -178,6 +190,14 @@
         );
         renderSelection();
       });
+      const ids = (group.nodeIds || []).filter((id) =>
+        state.nodes.some((node) => node.id === id),
+      );
+      button.dataset.nodeIds = JSON.stringify(ids);
+      button.append(
+        element("span", "group-label", group.name || "未命名分组"),
+        element("span", "group-count", `0/${ids.length}`),
+      );
       $("groups").append(button);
     });
     if (!state.nodes.length)
@@ -264,6 +284,19 @@
         : count
           ? Math.min(100, ((index + (hasPct ? pct / 100 : 0)) / count) * 100)
           : 0;
+    const status = state.queued
+      ? "queued"
+      : active || adminBusy
+        ? "busy"
+        : ended
+          ? ended.ok
+            ? "success"
+            : "error"
+          : "idle";
+    $("job-state").dataset.status = status;
+    $("monitor-panel").dataset.status = status;
+    $("monitor-panel").setAttribute("aria-busy", active ? "true" : "false");
+    $("progress-summary").dataset.status = status;
     $("job-state").textContent = state.queued
       ? "等待构建"
       : adminBusy
@@ -296,6 +329,15 @@
       !adminBusy && job ? (active ? `当前阶段 ${Math.round(pct)}%` : `${Math.round(overall)}%`) : "—";
     $("progress-bar").classList.toggle('indeterminate', indefinite);
     $("progress-bar").style.width = indefinite ? '35%' : `${adminBusy ? 0 : overall}%`;
+    const progressTrack = $("progress-track");
+    if (indefinite) {
+      progressTrack.removeAttribute("aria-valuenow");
+      progressTrack.setAttribute("aria-valuetext", "构建进行中");
+    } else {
+      const rounded = Math.round(adminBusy ? 0 : overall);
+      progressTrack.setAttribute("aria-valuenow", String(rounded));
+      progressTrack.setAttribute("aria-valuetext", `已完成 ${rounded}%`);
+    }
     $("job-stage").textContent = state.queued
       ? `已进入队列${state.queuePosition != null ? ` · 当前排在第 ${state.queuePosition} 位` : ""}`
       : adminBusy

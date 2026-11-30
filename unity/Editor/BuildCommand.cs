@@ -7,6 +7,7 @@ using UnityEditor;
 using UnityEditor.Build.Profile;
 #endif
 using UnityEditor.Build.Reporting;
+using UnityEditor.iOS.Xcode;
 using UnityEngine;
 
 namespace TBuildTool.Editor
@@ -49,6 +50,10 @@ namespace TBuildTool.Editor
             string devArg        = GetArg(args, "-dev") ?? GetArg(args, "-development");
             string addrArg       = GetArg(args, "-buildAddressables") ?? GetArg(args, "-addressables");
             string androidKind   = GetArg(args, "-androidBuildKind");
+            string iosSigningStyle = GetArg(args, "-iosSigningStyle");
+            string iosTeamId = GetArg(args, "-iosTeamId");
+            string iosSigningIdentity = GetArg(args, "-iosSigningIdentity");
+            string iosProvisioningProfile = GetArg(args, "-iosProvisioningProfile");
 
             if (string.IsNullOrEmpty(outputPath))
             {
@@ -249,6 +254,20 @@ namespace TBuildTool.Editor
 
             if (context.succeeded)
             {
+                if (target == BuildTarget.iOS)
+                {
+                    try
+                    {
+                        ApplyIosSigning(outputFilePath, iosSigningStyle, iosTeamId,
+                            iosSigningIdentity, iosProvisioningProfile);
+                    }
+                    catch (Exception e)
+                    {
+                        Debug.LogError("[TBuildTool] 配置 Xcode 签名失败: " + e);
+                        EditorApplication.Exit(1);
+                        return;
+                    }
+                }
                 if (outputDirectory != null)
                 {
                     var result = new OutputResult
@@ -324,6 +343,33 @@ namespace TBuildTool.Editor
                 default:
                     throw new NotSupportedException("尚未定义此平台的输出路径: " + target);
             }
+        }
+
+        private static void ApplyIosSigning(string projectPath, string signingStyle, string teamId,
+            string signingIdentity, string provisioningProfile)
+        {
+            string pbxPath = PBXProject.GetPBXProjectPath(projectPath);
+            var project = new PBXProject();
+            project.ReadFromFile(pbxPath);
+            string mainTarget = project.GetUnityMainTargetGuid();
+            string frameworkTarget = project.GetUnityFrameworkTargetGuid();
+            bool manual = string.Equals(signingStyle, "manual", StringComparison.OrdinalIgnoreCase);
+            foreach (string targetGuid in new[] { mainTarget, frameworkTarget })
+            {
+                if (string.IsNullOrEmpty(targetGuid)) continue;
+                project.SetBuildProperty(targetGuid, "CODE_SIGN_STYLE", manual ? "Manual" : "Automatic");
+                if (!string.IsNullOrWhiteSpace(teamId))
+                    project.SetBuildProperty(targetGuid, "DEVELOPMENT_TEAM", teamId.Trim());
+                if (manual)
+                {
+                    if (!string.IsNullOrWhiteSpace(signingIdentity))
+                        project.SetBuildProperty(targetGuid, "CODE_SIGN_IDENTITY", signingIdentity.Trim());
+                    if (targetGuid == mainTarget && !string.IsNullOrWhiteSpace(provisioningProfile))
+                        project.SetBuildProperty(targetGuid, "PROVISIONING_PROFILE_SPECIFIER", provisioningProfile.Trim());
+                }
+            }
+            project.WriteToFile(pbxPath);
+            Debug.Log("[TBuildTool] 已配置 Xcode 签名方式: " + (manual ? "Manual" : "Automatic"));
         }
 
         // ─────────────────────────── Addressables 构建 ───────────────────────────

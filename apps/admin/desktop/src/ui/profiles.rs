@@ -645,6 +645,39 @@ pub fn draw_build_editor(app: &mut AdminApp, ctx: &egui::Context) {
                                 },
                             );
                         }
+                        if editor.target == 9 {
+                            ui.separator();
+                            ui.label(RichText::new("iOS Xcode 签名").strong().color(ACCENT));
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("签名方式").small().color(MUTED));
+                                for (value, label) in [("automatic", "自动签名"), ("manual", "手动签名")] {
+                                    if ui.selectable_label(editor.ios_signing_style == value, label).clicked() {
+                                        editor.ios_signing_style = value.into();
+                                    }
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Team ID").small().color(MUTED));
+                                ui.add(egui::TextEdit::singleline(&mut editor.ios_team_id)
+                                    .hint_text("Apple Developer Team ID")
+                                    .desired_width(240.0));
+                            });
+                            if editor.ios_signing_style == "manual" {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("签名证书").small().color(MUTED));
+                                    ui.add(egui::TextEdit::singleline(&mut editor.ios_signing_identity)
+                                        .hint_text("Apple Distribution 或证书 SHA-1")
+                                        .desired_width(360.0));
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("描述文件").small().color(MUTED));
+                                    ui.add(egui::TextEdit::singleline(&mut editor.ios_provisioning_profile)
+                                        .hint_text("Provisioning Profile 名称或 UUID")
+                                        .desired_width(360.0));
+                                });
+                            }
+                            hint(ui, "构建产物为 Xcode 工程；请在 macOS 上使用 Xcode 完成归档与签名。证书需安装在构建机钥匙串中。");
+                        }
                         ui.separator();
                         ui.label(RichText::new("构建前版本更新").strong().color(ACCENT));
                         if vcs_groups.is_empty() {

@@ -328,6 +328,10 @@ pub struct BuildNodeEditor {
     pub keyalias_name: String,
     pub keystore_pass: String,
     pub keyalias_pass: String,
+    pub ios_signing_style: String,
+    pub ios_team_id: String,
+    pub ios_signing_identity: String,
+    pub ios_provisioning_profile: String,
     pub remember: bool,
     pub vcs_group_ids: Vec<String>,
     pub error: String,
@@ -358,6 +362,10 @@ impl BuildNodeEditor {
             keyalias_name: "key".into(),
             keystore_pass: String::new(),
             keyalias_pass: String::new(),
+            ios_signing_style: "automatic".into(),
+            ios_team_id: String::new(),
+            ios_signing_identity: String::new(),
+            ios_provisioning_profile: String::new(),
             remember: true,
             vcs_group_ids: Vec::new(),
             error: String::new(),
@@ -2006,10 +2014,10 @@ impl AdminApp {
                     .as_str()
                     .filter(|v| !v.is_empty())
                     .or_else(|| profile["targetName"].as_str())
-                    .unwrap_or(if target == 13 {
-                        "Android"
-                    } else {
-                        "Windows (x64)"
+                    .unwrap_or(match target {
+                        13 => "Android",
+                        9 => "iOS",
+                        _ => "Windows (x64)",
                     });
                 let asset_path = node["profileAssetPath"]
                     .as_str()
@@ -2061,6 +2069,10 @@ impl AdminApp {
                         "keyaliasName": node["keyaliasName"].as_str().filter(|v| !v.is_empty()).or_else(|| profile["keyaliasName"].as_str()).unwrap_or(""),
                         "keystorePass": node["keystorePass"].as_str().unwrap_or(""),
                         "keyaliasPass": node["keyaliasPass"].as_str().unwrap_or(""),
+                        "iosSigningStyle": node["iosSigningStyle"].as_str().unwrap_or("automatic"),
+                        "iosTeamId": node["iosTeamId"].as_str().unwrap_or(""),
+                        "iosSigningIdentity": node["iosSigningIdentity"].as_str().unwrap_or(""),
+                        "iosProvisioningProfile": node["iosProvisioningProfile"].as_str().unwrap_or(""),
                         "remember": node["remember"].as_bool().unwrap_or(false),
                         "customBuildDir": custom_build_dir,
                         "nameTemplate": name_template,
@@ -2436,6 +2448,18 @@ impl AdminApp {
                 .to_owned();
             editor.keystore_pass = node["keystorePass"].as_str().unwrap_or("").to_owned();
             editor.keyalias_pass = node["keyaliasPass"].as_str().unwrap_or("").to_owned();
+            editor.ios_signing_style = node["iosSigningStyle"]
+                .as_str()
+                .filter(|value| ["automatic", "manual"].contains(value))
+                .unwrap_or("automatic")
+                .to_owned();
+            editor.ios_team_id = node["iosTeamId"].as_str().unwrap_or("").to_owned();
+            editor.ios_signing_identity =
+                node["iosSigningIdentity"].as_str().unwrap_or("").to_owned();
+            editor.ios_provisioning_profile = node["iosProvisioningProfile"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned();
             editor.remember = node["remember"].as_bool().unwrap_or(false);
             editor.vcs_group_ids = node["vcsGroupIds"]
                 .as_array()
@@ -3010,6 +3034,10 @@ impl AdminApp {
             "keyaliasName": editor.keyalias_name.trim(),
             "keystorePass": editor.keystore_pass,
             "keyaliasPass": editor.keyalias_pass,
+            "iosSigningStyle": editor.ios_signing_style,
+            "iosTeamId": editor.ios_team_id.trim(),
+            "iosSigningIdentity": editor.ios_signing_identity.trim(),
+            "iosProvisioningProfile": editor.ios_provisioning_profile.trim(),
             "remember": editor.remember,
             "vcsGroupIds": editor.vcs_group_ids,
         });

@@ -308,6 +308,13 @@ impl Context {
                 ("{keyaliasName}", string(sign, "keyaliasName")),
                 ("{keystorePass}", string(sign, "keystorePass")),
                 ("{keyaliasPass}", string(sign, "keyaliasPass")),
+                ("{iosSigningStyle}", string(sign, "iosSigningStyle")),
+                ("{iosTeamId}", string(sign, "iosTeamId")),
+                ("{iosSigningIdentity}", string(sign, "iosSigningIdentity")),
+                (
+                    "{iosProvisioningProfile}",
+                    string(sign, "iosProvisioningProfile"),
+                ),
                 (
                     "{androidBuildKind}",
                     if android_like && kind != "apk" {
@@ -379,6 +386,18 @@ impl Context {
             }
             if kind != "apk" {
                 args.extend(["-androidBuildKind".into(), kind.into()])
+            }
+        }
+        if target == 9 {
+            for (key, flag) in [
+                ("iosSigningStyle", "-iosSigningStyle"),
+                ("iosTeamId", "-iosTeamId"),
+                ("iosSigningIdentity", "-iosSigningIdentity"),
+                ("iosProvisioningProfile", "-iosProvisioningProfile"),
+            ] {
+                if !text(sign, key).is_empty() {
+                    args.extend([flag.into(), string(sign, key)]);
+                }
             }
         }
         let display = std::iter::once(quote(&exe))
@@ -1391,6 +1410,37 @@ mod tests {
             let flag = args.iter().position(|a| a == "-outputDirectory").unwrap();
             assert_eq!(args[flag + 1], ctx.dir.to_string_lossy());
             assert!(!args.iter().any(|a| a == "-outputPath"));
+        }
+    }
+
+    #[test]
+    fn ios_command_includes_selected_xcode_signing_settings() {
+        let root = tempdir().unwrap();
+        let backend =
+            super::super::Backend::new(root.path().join("config.json"), root.path().into());
+        let body = json!({
+            "projectPath":root.path(),
+            "profiles":[{
+                "name":"iOS",
+                "target":9,
+                "sign":{
+                    "iosSigningStyle":"manual",
+                    "iosTeamId":"TEAM123",
+                    "iosSigningIdentity":"Apple Distribution: Example",
+                    "iosProvisioningProfile":"Example App Store"
+                }
+            }]
+        });
+        let ctx = Context::new(&backend, &body, &body["profiles"][0], 1);
+        let (_, args, _) = ctx.command(&json!({"unityExe":"Unity.exe"})).unwrap();
+        for (flag, value) in [
+            ("-iosSigningStyle", "manual"),
+            ("-iosTeamId", "TEAM123"),
+            ("-iosSigningIdentity", "Apple Distribution: Example"),
+            ("-iosProvisioningProfile", "Example App Store"),
+        ] {
+            let index = args.iter().position(|arg| arg == flag).unwrap();
+            assert_eq!(args[index + 1], value);
         }
     }
 
