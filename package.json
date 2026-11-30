@@ -1,6 +1,6 @@
 {
   "name": "unitybuildtool",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "private": true,
   "scripts": {
     "start": "node scripts/admin.js dev",
