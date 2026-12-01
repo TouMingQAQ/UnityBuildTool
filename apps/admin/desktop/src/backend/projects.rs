@@ -25,8 +25,7 @@ pub(super) fn migrate(mut cfg: Value) -> Value {
     cfg["name"] = json!("默认项目");
     cfg["enabled"] = json!(true);
     cfg.as_object_mut().unwrap().remove("ai");
-    let mut root =
-        json!({"schemaVersion":2,"server":{"port":port,"host":"127.0.0.1"},"projects":[cfg]});
+    let mut root = json!({"schemaVersion":2,"server":{"port":port,"host":"127.0.0.1","lanEnabled":false,"lanAddresses":[]},"projects":[cfg]});
     if let Some(ai) = ai {
         root["ai"] = ai;
     }

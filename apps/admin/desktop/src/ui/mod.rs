@@ -98,15 +98,43 @@ pub fn draw_shell(app: &mut AdminApp, root: &mut egui::Ui) {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     save_indicator(app, ui);
                     ui.separator();
-                    let address = format!("{} · {}", app.base_url, task_label(app));
-                    if panel_width >= 930.0 {
-                        let mut address_copy = app.base_url.clone();
-                        ui.add(
-                            egui::TextEdit::singleline(&mut address_copy)
-                                .desired_width(260.0)
-                                .interactive(false),
-                        )
-                        .on_hover_text(address);
+                    if app.root_lan_enabled && !app.root_lan_addresses.is_empty() {
+                        let options: Vec<_> = app
+                            .root_lan_addresses
+                            .iter()
+                            .filter(|address| app.available_lan_addresses.contains(address))
+                            .map(|address| format!("http://{address}:{}", app.root_port))
+                            .collect();
+                        if !options
+                            .iter()
+                            .any(|address| address == &app.lan_copy_address)
+                        {
+                            app.lan_copy_address = options.first().cloned().unwrap_or_default();
+                        }
+                        if options.len() > 1 {
+                            egui::ComboBox::from_id_salt("top-lan-address-copy")
+                                .selected_text(if narrow {
+                                    "局域网地址"
+                                } else {
+                                    &app.lan_copy_address
+                                })
+                                .width(if narrow { 112.0 } else { 218.0 })
+                                .show_ui(ui, |ui| {
+                                    for address in &options {
+                                        ui.selectable_value(
+                                            &mut app.lan_copy_address,
+                                            address.clone(),
+                                            address,
+                                        );
+                                    }
+                                });
+                        } else if let Some(address) = options.first() {
+                            ui.label(RichText::new(address).monospace());
+                        }
+                        if ui.button("复制").clicked() && !app.lan_copy_address.is_empty() {
+                            ui.ctx().copy_text(app.lan_copy_address.clone());
+                            app.toast("局域网访问地址已复制", ToastKind::Ok);
+                        }
                     } else {
                         let short = app
                             .base_url
@@ -114,10 +142,14 @@ pub fn draw_shell(app: &mut AdminApp, root: &mut egui::Ui) {
                             .trim_start_matches("https://");
                         ui.add_sized(
                             [if narrow { 106.0 } else { 150.0 }, 30.0],
-                            egui::Label::new(RichText::new(short).small().color(MUTED).monospace())
+                            egui::Label::new(RichText::new(short).color(MUTED).monospace())
                                 .truncate(),
                         )
-                        .on_hover_text(address);
+                        .on_hover_text(format!(
+                            "{} · {}",
+                            app.base_url,
+                            task_label(app)
+                        ));
                     }
                     status_dot(
                         ui,
@@ -773,13 +805,13 @@ pub fn draw_overlays(app: &mut AdminApp, ctx: &egui::Context) {
     }
 
     if app.server_restart_note {
-        egui::Window::new("监听地址已修改")
+        egui::Window::new("Web 服务设置已更改")
             .id(egui::Id::unique("server-restart-note"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label("新的监听地址已保存。请重启管理端，使内置用户 Web 服务绑定到新地址。");
+                ui.label("新的端口或局域网监听地址已保存。请重启管理端，使用户 Web 服务应用更改。");
                 if ui.button("知道了").clicked() {
                     app.server_restart_note = false;
                 }

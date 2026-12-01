@@ -1,12 +1,13 @@
-//! Embedded loopback HTTP service. No runtime Node.js or web asset files required.
+//! Embedded user HTTP service. No runtime Node.js or web asset files required.
 #[path = "download.rs"]
 pub(crate) mod download;
 use crate::backend::Backend;
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     error::Error,
     io::{Read, Write},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -19,57 +20,92 @@ use tiny_http::{Header, Request, Response, Server, StatusCode};
 
 pub struct Service {
     backend: Arc<Backend>,
-    server: Mutex<Option<Arc<Server>>>,
+    servers: Mutex<Option<Vec<Arc<Server>>>>,
     stopping: Arc<AtomicBool>,
-    thread: Mutex<Option<JoinHandle<()>>>,
+    threads: Mutex<Option<Vec<JoinHandle<()>>>>,
 }
 impl Service {
     pub fn start(config: PathBuf, root: PathBuf) -> Result<(Service, String), Box<dyn Error>> {
         let backend = Backend::new(config, root.clone());
         let settings = backend.config();
-        let (host, port) = listen_address(&settings)?;
-        let server = Arc::new(Server::http((host.as_str(), port)).map_err(|e| {
-            format!("启动 HTTP 服务失败 ({host}:{port})，请检查监听地址或端口是否被占用: {e}")
-        })?);
-        let addr = server.server_addr().to_ip().ok_or("无效的监听地址")?;
-        let base = format!("http://{addr}");
+        let addresses = listen_addresses(&settings)?;
+        let local_addresses: HashSet<_> = local_ipv4_addresses().into_iter().collect();
+        if addresses.iter().any(|address| {
+            !address.ip().is_loopback()
+                && !matches!(address.ip(), IpAddr::V4(ip) if local_addresses.contains(&ip))
+        }) {
+            return Err("所选局域网 IP 不再是本机启用中的私有 IPv4 地址，请重新选择".into());
+        }
+        let mut servers = Vec::with_capacity(addresses.len());
+        for address in addresses {
+            let server = Server::http(address).map_err(|error| {
+                format!("无法监听 {address}；请检查本机网卡和端口占用: {error}")
+            })?;
+            servers.push(Arc::new(server));
+        }
+        let addresses: HashSet<_> = servers
+            .iter()
+            .filter_map(|server| server.server_addr().to_ip())
+            .collect();
+        let local_address = addresses
+            .iter()
+            .find(|address| address.ip().is_loopback())
+            .copied()
+            .ok_or("未能绑定本机回环地址")?;
+        let base = format!("http://{local_address}");
         let stopping = Arc::new(AtomicBool::new(false));
         let state = Arc::new(State {
             backend: backend.clone(),
             root,
-            origin: base.clone(),
+            addresses,
             stopping: stopping.clone(),
             active: AtomicUsize::new(0),
         });
-        let listener = server.clone();
-        let flag = stopping.clone();
-        let handle = thread::Builder::new()
-            .name("tbuild-http".into())
-            .spawn(move || {
-                while !flag.load(Ordering::Acquire) {
-                    let request = match listener.recv_timeout(Duration::from_millis(200)) {
-                        Ok(Some(r)) => r,
-                        Ok(None) => continue,
-                        Err(_) => break,
-                    };
-                    if state.active.fetch_add(1, Ordering::AcqRel) >= 64 {
-                        state.active.fetch_sub(1, Ordering::AcqRel);
-                        respond_json(request, 503, json!({"error":"连接过多，请稍后重试"}));
-                        continue;
+        let mut threads = Vec::with_capacity(servers.len());
+        for (index, server) in servers.iter().cloned().enumerate() {
+            let listener = server.clone();
+            let flag = stopping.clone();
+            let state = state.clone();
+            match thread::Builder::new()
+                .name(format!("tbuild-http-{index}"))
+                .spawn(move || {
+                    while !flag.load(Ordering::Acquire) {
+                        let request = match listener.recv_timeout(Duration::from_millis(200)) {
+                            Ok(Some(request)) => request,
+                            Ok(None) => continue,
+                            Err(_) => break,
+                        };
+                        if state.active.fetch_add(1, Ordering::AcqRel) >= 64 {
+                            state.active.fetch_sub(1, Ordering::AcqRel);
+                            respond_json(request, 503, json!({"error":"连接过多，请稍后重试"}));
+                            continue;
+                        }
+                        let state = state.clone();
+                        thread::spawn(move || {
+                            let _active = Active(state.clone());
+                            serve(request, &state);
+                        });
                     }
-                    let state = state.clone();
-                    thread::spawn(move || {
-                        let _active = Active(state.clone());
-                        serve(request, &state);
-                    });
+                }) {
+                Ok(handle) => threads.push(handle),
+                Err(error) => {
+                    stopping.store(true, Ordering::Release);
+                    for server in &servers {
+                        server.unblock();
+                    }
+                    for handle in threads {
+                        let _ = handle.join();
+                    }
+                    return Err(error.into());
                 }
-            })?;
+            }
+        }
         Ok((
             Self {
                 backend,
-                server: Mutex::new(Some(server)),
+                servers: Mutex::new(Some(servers)),
                 stopping,
-                thread: Mutex::new(Some(handle)),
+                threads: Mutex::new(Some(threads)),
             },
             base,
         ))
@@ -79,13 +115,27 @@ impl Service {
     }
     pub fn stop(&self) {
         self.stopping.store(true, Ordering::Release);
-        if let Some(server) = self.server.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            server.unblock();
+        if let Some(servers) = self
+            .servers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            for server in servers {
+                server.unblock();
+            }
         }
         self.backend.stop();
         self.backend.wait_idle(Duration::from_secs(5));
-        if let Some(handle) = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            let _ = handle.join();
+        if let Some(threads) = self
+            .threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            for handle in threads {
+                let _ = handle.join();
+            }
         }
     }
 }
@@ -97,7 +147,7 @@ impl Drop for Service {
 struct State {
     backend: Arc<Backend>,
     root: PathBuf,
-    origin: String,
+    addresses: HashSet<SocketAddr>,
     stopping: Arc<AtomicBool>,
     active: AtomicUsize,
 }
@@ -107,23 +157,135 @@ impl Drop for Active {
         self.0.active.fetch_sub(1, Ordering::AcqRel);
     }
 }
-fn listen_address(config: &Value) -> Result<(String, u16), Box<dyn Error>> {
-    let host = config["server"]["host"].as_str().unwrap_or("127.0.0.1");
-    let ip: std::net::IpAddr = host.parse().map_err(|_| "监听地址必须为有效 IP 地址")?;
-    if ip.is_unspecified() {
-        return Err("请配置明确的本机监听 IP 地址，不能使用通配地址".into());
+pub(crate) fn local_ipv4_addresses() -> Vec<Ipv4Addr> {
+    #[cfg(windows)]
+    {
+        use std::{mem, ptr};
+        use windows_sys::Win32::{
+            NetworkManagement::{IpHelper::*, Ndis::IfOperStatusUp},
+            Networking::WinSock::{IpDadStatePreferred, AF_INET, IN_ADDR, SOCKADDR_IN},
+        };
+
+        const ERROR_BUFFER_OVERFLOW: u32 = 111;
+        let mut size = 15_000u32;
+        let mut buffer = Vec::<u64>::new();
+        let mut result = ERROR_BUFFER_OVERFLOW;
+        for _ in 0..3 {
+            buffer.resize((size as usize).div_ceil(mem::size_of::<u64>()), 0);
+            result = unsafe {
+                GetAdaptersAddresses(
+                    AF_INET as u32,
+                    GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
+                    ptr::null(),
+                    buffer.as_mut_ptr().cast(),
+                    &mut size,
+                )
+            };
+            if result != ERROR_BUFFER_OVERFLOW {
+                break;
+            }
+        }
+        if result != 0 || size as usize > mem::size_of_val(buffer.as_slice()) {
+            return Vec::new();
+        }
+        let mut addresses = Vec::new();
+        let mut adapter = buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+        while !adapter.is_null() {
+            let current = unsafe { &*adapter };
+            if current.OperStatus == IfOperStatusUp {
+                let mut unicast = current.FirstUnicastAddress;
+                while !unicast.is_null() {
+                    let entry = unsafe { &*unicast };
+                    if entry.DadState == IpDadStatePreferred
+                        && !entry.Address.lpSockaddr.is_null()
+                        && entry.Address.iSockaddrLength as usize >= mem::size_of::<SOCKADDR_IN>()
+                    {
+                        let sockaddr = unsafe { &*entry.Address.lpSockaddr.cast::<SOCKADDR_IN>() };
+                        if sockaddr.sin_family as u32 == AF_INET as u32 {
+                            let address: IN_ADDR = sockaddr.sin_addr;
+                            let bytes = unsafe { address.S_un.S_un_b };
+                            if let Ok(ip) = format!(
+                                "{}.{}.{}.{}",
+                                bytes.s_b1, bytes.s_b2, bytes.s_b3, bytes.s_b4
+                            )
+                            .parse::<Ipv4Addr>()
+                            {
+                                if ip.is_private() && !addresses.contains(&ip) {
+                                    addresses.push(ip);
+                                }
+                            }
+                        }
+                    }
+                    unicast = entry.Next;
+                }
+            }
+            adapter = current.Next;
+        }
+        addresses.sort();
+        addresses
     }
-    let port = match config["server"].get("port") {
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+pub(crate) fn listen_addresses(config: &Value) -> Result<Vec<SocketAddr>, String> {
+    listen_addresses_from(config, &local_ipv4_addresses())
+}
+
+fn listen_addresses_from(
+    config: &Value,
+    available: &[Ipv4Addr],
+) -> Result<Vec<SocketAddr>, String> {
+    let settings = &config["server"];
+    let port = match settings.get("port") {
         None => 50345,
         Some(value) => value
             .as_u64()
-            .and_then(|n| u16::try_from(n).ok())
-            .ok_or("监听端口必须为 1–65535 的整数")?,
+            .and_then(|number| u16::try_from(number).ok())
+            .ok_or_else(|| "监听端口必须为 1–65535 的整数".to_owned())?,
     };
     if port == 0 && !cfg!(test) {
         return Err("监听端口必须为 1–65535 的整数".into());
     }
-    Ok((ip.to_string(), port))
+    let lan_enabled = match settings.get("lanEnabled") {
+        None => false,
+        Some(value) => value.as_bool().ok_or("局域网访问开关必须为布尔值")?,
+    };
+    let mut ips = vec![Ipv4Addr::LOCALHOST];
+    if lan_enabled {
+        let requested = settings["lanAddresses"]
+            .as_array()
+            .ok_or_else(|| "请至少选择一个本机私有 IPv4 地址".to_owned())?;
+        if requested.is_empty() {
+            return Err("请至少选择一个本机私有 IPv4 地址".into());
+        }
+        for address in requested {
+            let ip = address
+                .as_str()
+                .and_then(|address| address.parse::<Ipv4Addr>().ok())
+                .filter(|ip| ip.is_private() && available.contains(ip))
+                .ok_or_else(|| "请选择本机的私有 IPv4 地址".to_owned())?;
+            if !ips.contains(&ip) {
+                ips.push(ip);
+            }
+        }
+    }
+    Ok(ips
+        .into_iter()
+        .map(|ip| SocketAddr::from((ip, port)))
+        .collect())
+}
+fn allowed_host(host: &str, addresses: &HashSet<SocketAddr>) -> bool {
+    addresses.iter().any(|address| {
+        let port = address.port();
+        host == address.to_string()
+            || (port == 80 && host == address.ip().to_string())
+            || (address.ip().is_loopback()
+                && (host.eq_ignore_ascii_case(&format!("localhost:{port}"))
+                    || (port == 80 && host.eq_ignore_ascii_case("localhost"))))
+    })
 }
 fn project_route(path: &str) -> Option<(&str, &str)> {
     let rest = path.strip_prefix("/api/projects/")?;
@@ -237,15 +399,16 @@ fn serve(mut request: Request, state: &State) {
     let method = request.method().as_str().to_owned();
     // Reject DNS rebinding and cross-origin mutations, including public build submissions.
     let host = req_header(&request, "host").unwrap_or("");
-    let expected = state.origin.trim_start_matches("http://");
-    let localhost = expected.replacen("127.0.0.1", "localhost", 1);
-    if host != expected && host != localhost {
-        error(request, (403, "无效的本地服务 Host".into()));
+    if !allowed_host(host, &state.addresses) {
+        error(request, (403, "无效的服务 Host".into()));
         return;
     }
     if !matches!(method.as_str(), "GET" | "HEAD")
-        && req_header(&request, "origin")
-            .is_some_and(|o| o != state.origin && o != format!("http://{localhost}"))
+        && req_header(&request, "origin").is_some_and(|origin| {
+            !origin
+                .strip_prefix("http://")
+                .is_some_and(|origin_host| origin_host.eq_ignore_ascii_case(host))
+        })
     {
         error(request, (403, "不允许跨站提交操作".into()));
         return;
@@ -375,26 +538,12 @@ fn serve(mut request: Request, state: &State) {
         return;
     }
     if matches!(path.as_str(), "/" | "/index.html") {
-        let config = state.backend.config();
-        let mut html = String::from("<!doctype html><html lang=\"zh-CN\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>构建项目</title><link rel=\"stylesheet\" href=\"/user.css\"><body><main style=\"max-width:760px;margin:80px auto;padding:24px\"><h1>构建项目</h1><p>选择项目，进入对应的构建页面。</p><ul>");
-        for project in config["projects"].as_array().into_iter().flatten() {
-            if project["enabled"].as_bool() == Some(false) {
-                continue;
-            }
-            let slug = project["slug"].as_str().unwrap_or("");
-            let name = project["name"].as_str().unwrap_or(slug);
-            html.push_str(&format!(
-                "<li><a href=\"/p/{}\">{}</a></li>",
-                encode(slug),
-                escape_html(name)
-            ));
-        }
-        html.push_str("</ul></main></body></html>");
         let _ = request.respond(
-            Response::from_string(html)
+            Response::from_string(project_directory(&state.backend.config()))
                 .with_header(header("Content-Type", "text/html; charset=utf-8"))
                 .with_header(header("Cache-Control", "no-store"))
-                .with_header(header("X-Content-Type-Options", "nosniff")),
+                .with_header(header("X-Content-Type-Options", "nosniff"))
+                .with_header(header("Referrer-Policy", "no-referrer")),
         );
         return;
     }
@@ -412,10 +561,6 @@ fn serve(mut request: Request, state: &State) {
         return;
     }
     let asset = match path.as_str() {
-        "/" | "/index.html" => Some((
-            include_bytes!("../../../user/public/index.html").as_slice(),
-            "text/html; charset=utf-8",
-        )),
         "/workspace" | "/workspace.html" => Some((
             include_bytes!("../../../user/public/workspace.html").as_slice(),
             "text/html; charset=utf-8",
@@ -428,9 +573,36 @@ fn serve(mut request: Request, state: &State) {
             include_bytes!("../../../user/public/user.css").as_slice(),
             "text/css; charset=utf-8",
         )),
+        "/icon.png" | "/favicon.png" => {
+            Some((include_bytes!("../icons/icon.png").as_slice(), "image/png"))
+        }
         _ => None,
     };
     static_response(request, asset);
+}
+fn project_directory(config: &Value) -> String {
+    let mut cards = String::new();
+    for project in config["projects"].as_array().into_iter().flatten() {
+        if project["enabled"] == false {
+            continue;
+        }
+        let Some(slug) = project["slug"].as_str().filter(|slug| !slug.is_empty()) else {
+            continue;
+        };
+        let name = project["name"].as_str().unwrap_or(slug);
+        let route = format!("/p/{}", encode(slug));
+        cards.push_str(&format!(
+            "<li class=\"project-card panel\"><h2><a href=\"{route}\">{}</a></h2><code>{route}</code><a class=\"nav-link\" href=\"{route}/workspace\" aria-label=\"进入 {} 的工作台\">进入工作台 <span aria-hidden=\"true\">↗</span></a></li>",
+            escape_html(name),
+            escape_html(name)
+        ));
+    }
+    let content = if cards.is_empty() {
+        "<p class=\"empty-state panel\">暂无已启用的项目，请联系管理员。</p>".into()
+    } else {
+        format!("<ul class=\"project-grid\">{cards}</ul>")
+    };
+    include_str!("../../../user/public/projects.html").replace("{{PROJECTS}}", &content)
 }
 fn static_response(request: Request, asset: Option<(&'static [u8], &str)>) {
     match asset {
@@ -564,6 +736,7 @@ fn events(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     #[test]
     fn url_boundary() {
         assert_eq!(
@@ -600,6 +773,7 @@ mod tests {
             String::from_utf8_lossy(&response).into_owned()
         };
         assert!(send("/", "").starts_with("HTTP/1.1 200"));
+        assert!(send("/icon.png", "").contains("Content-Type: image/png"));
         assert!(send("/p/alpha", "").starts_with("HTTP/1.1 200"));
         assert!(send("/api/projects/unknown/catalog", "").starts_with("HTTP/1.1 404"));
         assert!(send("/api/config", "").starts_with("HTTP/1.1 404"));
@@ -705,11 +879,53 @@ mod tests {
     #[test]
     fn address_and_event_scope() {
         assert_eq!(
-            listen_address(&json!({})).unwrap(),
-            ("127.0.0.1".into(), 50345)
+            listen_addresses(&json!({})).unwrap(),
+            vec!["127.0.0.1:50345".parse::<SocketAddr>().unwrap()]
         );
-        assert!(listen_address(&json!({"server":{"port":65536}})).is_err());
-        assert!(listen_address(&json!({"server":{"host":"0.0.0.0"}})).is_err());
+        assert!(listen_addresses(&json!({"server":{"port":65536}})).is_err());
+        assert_eq!(
+            listen_addresses(&json!({"server":{"host":"0.0.0.0"}})).unwrap(),
+            vec!["127.0.0.1:50345".parse::<SocketAddr>().unwrap()]
+        );
+        assert_eq!(
+            listen_addresses_from(&json!({"server":{"lanEnabled":true,"lanAddresses":["192.168.1.24","10.0.0.7"],"port":50345}}), &["192.168.1.24".parse().unwrap(), "10.0.0.7".parse().unwrap()]).unwrap(),
+            vec![
+                "127.0.0.1:50345".parse::<SocketAddr>().unwrap(),
+                "192.168.1.24:50345".parse::<SocketAddr>().unwrap(),
+                "10.0.0.7:50345".parse::<SocketAddr>().unwrap(),
+            ]
+        );
+        assert!(listen_addresses(
+            &json!({"server":{"lanEnabled":true,"port":50345,"lanAddresses":[]}})
+        )
+        .is_err());
+        assert!(listen_addresses(
+            &json!({"server":{"lanEnabled":true,"port":50345,"lanAddresses":["8.8.8.8"]}})
+        )
+        .is_err());
+        assert!(listen_addresses(
+            &json!({"server":{"lanEnabled":true,"port":50345,"lanAddresses":["127.0.0.1"]}})
+        )
+        .is_err());
+        assert!(allowed_host(
+            "192.168.1.24:50345",
+            &HashSet::from([
+                "127.0.0.1:50345".parse().unwrap(),
+                "192.168.1.24:50345".parse().unwrap(),
+            ])
+        ));
+        assert!(!allowed_host(
+            "192.168.1.99:50345",
+            &HashSet::from(["192.168.1.24:50345".parse().unwrap()])
+        ));
+        assert!(!allowed_host(
+            "evil.example:50345",
+            &HashSet::from(["192.168.1.24:50345".parse().unwrap()])
+        ));
+        assert!(allowed_host(
+            "localhost:50345",
+            &HashSet::from(["127.0.0.1:50345".parse().unwrap()])
+        ));
         assert!(project_route("/api/projects/alpha/catalog").is_some());
         assert!(event_matches_project(&json!({"projectId":"a"}), Some("a")));
         assert!(!event_matches_project(&json!({"projectId":"b"}), Some("a")));
@@ -717,6 +933,22 @@ mod tests {
             &json!({"type":"job-end"}),
             Some("a")
         ));
+    }
+    #[test]
+    fn project_directory_contains_enabled_projects_and_escapes_names() {
+        let html = project_directory(&json!({"projects":[
+            {"slug":"alpha","name":"Alpha <client>","enabled":true},
+            {"slug":"beta","name":"Beta","enabled":true},
+            {"slug":"disabled","name":"Hidden","enabled":false}
+        ]}));
+
+        assert!(html.contains("/p/alpha"));
+        assert!(html.contains("/p/beta"));
+        assert!(html.contains("/p/alpha/workspace"));
+        assert!(html.contains("Alpha &lt;client&gt;"));
+        assert!(!html.contains("<h2><a href=\"/p/alpha\">Alpha <client>"));
+        assert!(!html.contains("/p/disabled"));
+        assert!(!html.contains("{{PROJECTS}}"));
     }
     #[test]
     fn public_stream_omits_credentials() {

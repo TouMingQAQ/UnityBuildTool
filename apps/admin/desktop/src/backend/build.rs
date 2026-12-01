@@ -1,5 +1,5 @@
 //! Build queue, Unity command composition, artifact packaging and output discovery.
-use chrono::Local;
+use chrono::{Local, NaiveDateTime, TimeZone};
 use serde_json::{json, Value};
 use std::{
     collections::HashSet,
@@ -719,20 +719,55 @@ fn read_info(path: &Path) -> Value {
     }
     info
 }
-fn output_record(file: &Path, dir: &Path, info: &Value) -> Value {
-    let meta = fs::metadata(file).ok();
+fn output_record(dir: &Path, info: &Value, fallback_time: i64) -> Value {
+    let output = text(info, "output");
+    let file = (!output.is_empty()).then(|| path_at(dir, output));
     let ext = file
-        .extension()
+        .as_deref()
+        .and_then(Path::extension)
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let time = meta
-        .as_ref()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
-    json!({"name":choose(&[info["profile"].clone(),json!(dir.file_name().unwrap_or_default().to_string_lossy())]),"targetName":info["target"],"file":file,"dir":dir,"time":time,"version":info["version"],"versionCode":number(&info["buildnumber"]),"date":info["date"],"kind":if ext=="aab"||ext=="apk"{"apk"}else if ext=="exe"{"exe"}else if text(info,"target").to_lowercase().contains("ios"){"ios"}else{"zip"},"size":meta.map(|m|m.len()).unwrap_or(0),"dev":text(info,"dev")=="true"})
+    let time = number(&info["timestamp"])
+        .or_else(|| {
+            let date =
+                NaiveDateTime::parse_from_str(text(info, "date"), "%Y-%m-%d %H:%M:%S").ok()?;
+            Local
+                .from_local_datetime(&date)
+                .earliest()
+                .map(|date| date.timestamp_millis())
+        })
+        .unwrap_or(fallback_time);
+    let date = if text(info, "date").is_empty() {
+        Local
+            .timestamp_millis_opt(time)
+            .single()
+            .filter(|_| time > 0)
+            .map(|date| date.format("%Y-%m-%d %H:%M:%S").to_string())
+    } else {
+        Some(string(info, "date"))
+    };
+    let kind = match ext.as_str() {
+        "apk" | "aab" => "apk",
+        "exe" => "exe",
+        _ if text(info, "target").to_lowercase().contains("ios") => "ios",
+        _ => "zip",
+    };
+    json!({
+        "name": choose(&[info["profile"].clone(), json!(dir.file_name().unwrap_or_default().to_string_lossy())]),
+        "targetName": info["target"],
+        "productName": info["product"],
+        "file": file,
+        "dir": dir,
+        "time": time,
+        "date": date,
+        "duration": info["duration"],
+        "version": info["version"],
+        "versionCode": number(&info["buildnumber"]),
+        "kind": kind,
+        "size": text(info, "size").parse::<u64>().ok(),
+        "dev": text(info, "dev") == "true"
+    })
 }
 impl super::Backend {
     pub(super) fn preview(&self, body: &Value) -> Result<Value, Fault> {
@@ -1208,10 +1243,14 @@ impl super::Backend {
             output.clone()
         };
         let size = fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
-        info.push_str(&format!("Output: {}\nSize: {}\n", file.display(), size));
+        info.push_str(&format!(
+            "Output: {}\nSize: {}\nTimestamp: {}\n",
+            file.display(),
+            size,
+            now.timestamp_millis()
+        ));
         fs::write(final_dir.join("build-info.txt"), &info).map_err(|e| e.to_string())?;
-        let mut out = output_record(&file, &final_dir, &read_info(&final_dir));
-        out["time"] = json!(now.timestamp_millis());
+        let mut out = output_record(&final_dir, &read_info(&final_dir), now.timestamp_millis());
         out["target"] = json!(target);
         out["targetName"] = json!(resolved_target_name);
         out["kind"] = json!(if android_file {
@@ -1241,53 +1280,35 @@ impl super::Backend {
         } else {
             text(&cfg, "successDir")
         });
-        let mut outputs = Vec::new();
-        let mut seen = HashSet::new();
-        for root in [success, base] {
-            if let Ok(entries) = fs::read_dir(&root) {
-                for ent in entries.flatten() {
-                    let dir = ent.path();
-                    if !dir.is_dir() {
-                        continue;
-                    }
-                    let info = read_info(&dir);
-                    let named = text(&info, "output");
-                    if !named.is_empty() {
-                        let file = path_at(&dir, named);
-                        if file.exists() && seen.insert(file.clone()) {
-                            outputs.push(output_record(&file, &dir, &info))
-                        }
-                    }
-                    if let Ok(files) = fs::read_dir(&dir) {
-                        for ent in files.flatten() {
-                            let file = ent.path();
-                            if file.is_file()
-                                && file
-                                    .extension()
-                                    .and_then(|s| s.to_str())
-                                    .map(|s| {
-                                        ["apk", "aab", "exe", "zip"]
-                                            .contains(&s.to_ascii_lowercase().as_str())
-                                    })
-                                    .unwrap_or(false)
-                                && seen.insert(file.clone())
-                            {
-                                outputs.push(output_record(&file, &dir, &info));
-                            }
-                        }
-                    }
+        let mut outputs: Vec<Value> = fs::read_dir(success)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter_map(|entry| {
+                let dir = entry.path();
+                let metadata = fs::symlink_metadata(dir.join("build-info.txt")).ok()?;
+                if !metadata.is_file() {
+                    return None;
                 }
-            }
-        }
-        if let Some(items) = self.job.lock().unwrap()["outputs"].as_array() {
-            for out in items {
-                let file = PathBuf::from(text(out, "file"));
-                if file.exists() && seen.insert(file) {
-                    outputs.push(out.clone());
+                let info = read_info(&dir);
+                if text(&info, "profile").is_empty() && text(&info, "output").is_empty() {
+                    return None;
                 }
-            }
-        }
-        outputs.sort_by(|a, b| b["time"].as_u64().cmp(&a["time"].as_u64()));
+                let fallback_time = metadata
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                    .map_or(0, |duration| duration.as_millis() as i64);
+                Some(output_record(&dir, &info, fallback_time))
+            })
+            .collect();
+        outputs.sort_by(|left, right| {
+            right["time"]
+                .as_i64()
+                .cmp(&left["time"].as_i64())
+                .then_with(|| text(right, "dir").cmp(text(left, "dir")))
+        });
         outputs.truncate(50);
         json!({"ok":true,"outputs":outputs})
     }
@@ -1297,6 +1318,96 @@ impl super::Backend {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn outputs_list_archives_only_and_keep_same_profile_builds_separate() {
+        let root = tempdir().unwrap();
+        let success = root.path().join("Builds/构建成功");
+        for (folder, timestamp) in [("TapTap-1", 1000), ("TapTap-2", 2000)] {
+            let archive = success.join(folder);
+            fs::create_dir_all(&archive).unwrap();
+            fs::write(archive.join("Game.zip"), b"artifact").unwrap();
+            fs::write(
+                archive.join("build-info.txt"),
+                format!(
+                    "Profile: TapTap\nTarget: Windows (x64)\nProduct: Game\nVersion: 2.0\nBuildNumber: 7\nDate: 2026-11-30 12:00:00\nDuration: 42s\nOutput: {}\nSize: 8\nTimestamp: {timestamp}\n",
+                    archive.join("Game.zip").display()
+                ),
+            )
+            .unwrap();
+        }
+        let cache = root.path().join("Builds/TapTap");
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("Game.zip"), b"cache").unwrap();
+        fs::write(
+            cache.join("build-info.txt"),
+            "Profile: TapTap\nOutput: Game.zip\n",
+        )
+        .unwrap();
+        let untracked = success.join("untracked");
+        fs::create_dir_all(&untracked).unwrap();
+        fs::write(untracked.join("other.apk"), b"not an archive").unwrap();
+
+        let config = root.path().join("config.json");
+        fs::write(
+            &config,
+            r#"{"projectPath":".","outputBase":"Builds","successDir":"构建成功"}"#,
+        )
+        .unwrap();
+        let backend = super::super::Backend::new(config, root.path().to_path_buf());
+        let result = backend.project_runtime("default").unwrap().outputs();
+        let outputs = result["outputs"].as_array().unwrap();
+
+        assert_eq!(outputs.len(), 2);
+        assert_eq!(outputs[0]["name"], "TapTap");
+        assert_eq!(outputs[1]["name"], "TapTap");
+        assert_ne!(outputs[0]["dir"], outputs[1]["dir"]);
+        assert_eq!(outputs[0]["duration"], "42s");
+        assert_eq!(outputs[0]["size"], 8);
+        assert_eq!(outputs[0]["time"], 2000);
+        assert_eq!(
+            Path::new(outputs[0]["file"].as_str().unwrap()),
+            success.join("TapTap-2/Game.zip")
+        );
+    }
+
+    #[test]
+    fn outputs_use_legacy_archive_metadata_for_reused_uncompressed_path() {
+        let root = tempdir().unwrap();
+        let success = root.path().join("Output/Archives");
+        let player = root.path().join("Output/TapTap/Game.exe");
+        for (folder, date, duration) in [
+            ("TapTap-1", "2026-11-29 10:00:00", "33s"),
+            ("TapTap-2", "2026-11-30 10:00:00", "25s"),
+        ] {
+            let archive = success.join(folder);
+            fs::create_dir_all(&archive).unwrap();
+            fs::write(
+                archive.join("build-info.txt"),
+                format!(
+                    "Profile: TapTap\nDate: {date}\nDuration: {duration}\nOutput: {}\nSize: 4\n",
+                    player.display()
+                ),
+            )
+            .unwrap();
+        }
+        let config = root.path().join("config.json");
+        fs::write(
+            &config,
+            r#"{"projectPath":".","outputBase":"Output","successDir":"Archives"}"#,
+        )
+        .unwrap();
+        let backend = super::super::Backend::new(config, root.path().to_path_buf());
+        let result = backend.project_runtime("default").unwrap().outputs();
+        let outputs = result["outputs"].as_array().unwrap();
+
+        assert_eq!(outputs.len(), 2);
+        assert_eq!(outputs[0]["file"], outputs[1]["file"]);
+        assert_ne!(outputs[0]["dir"], outputs[1]["dir"]);
+        assert_eq!(outputs[0]["date"], "2026-11-30 10:00:00");
+        assert_eq!(outputs[0]["duration"], "25s");
+        assert_eq!(outputs[1]["duration"], "33s");
+    }
 
     #[test]
     fn android_version_code_reads_and_writes_profile_and_project() {

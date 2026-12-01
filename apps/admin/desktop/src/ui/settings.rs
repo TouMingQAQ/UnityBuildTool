@@ -24,7 +24,7 @@ pub fn draw(ui: &mut egui::Ui, app: &mut AdminApp) {
                     );
                     hint(
                         ui,
-                        "项目设置按项目独立保存；AI、外部 HTTP 服务与监听端口为全局配置。",
+                        "项目设置按项目独立保存；AI 和 Web 服务为全局配置。",
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -207,16 +207,35 @@ fn server_settings(ui: &mut egui::Ui, app: &mut AdminApp) {
             .num_columns(2)
             .spacing([12.0, 8.0])
             .show(ui, |ui| {
-                ui.label(RichText::new("监听地址").small().color(MUTED));
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut app.root_host)
-                            .desired_width(220.0)
-                            .hint_text("127.0.0.1"),
-                    );
-                    hint(ui, "默认仅本机监听；如无特殊需要请保持 127.0.0.1");
-                });
+                ui.label(RichText::new("本机访问").small().color(MUTED));
+                hint(ui, "始终允许本机通过 127.0.0.1 访问");
                 ui.end_row();
+
+                ui.label(RichText::new("局域网访问").small().color(MUTED));
+                ui.checkbox(&mut app.root_lan_enabled, "允许局域网设备访问用户网页");
+                ui.end_row();
+
+                if app.root_lan_enabled {
+                    ui.label(RichText::new("允许的网卡地址").small().color(MUTED));
+                    ui.vertical(|ui| {
+                        for address in app.available_lan_addresses.clone() {
+                            let mut selected = app.root_lan_addresses.contains(&address);
+                            if ui.checkbox(&mut selected, &address).changed() {
+                                if selected {
+                                    app.root_lan_addresses.push(address);
+                                } else {
+                                    app.root_lan_addresses.retain(|entry| entry != &address);
+                                }
+                            }
+                        }
+                        if app.available_lan_addresses.is_empty() {
+                            hint(ui, "未检测到已启用的本机私有 IPv4 地址。请检查网卡后重启管理端。");
+                        } else {
+                            hint(ui, "127.0.0.1 始终可用；选中地址同时使用上方端口监听，仅包含当前已启用的私有 IPv4 网卡。");
+                        }
+                    });
+                    ui.end_row();
+                }
 
                 ui.label(RichText::new("固定端口").small().color(MUTED));
                 ui.horizontal(|ui| {
@@ -237,16 +256,13 @@ fn server_settings(ui: &mut egui::Ui, app: &mut AdminApp) {
             }
             hint(
                 ui,
-                format!(
-                    "当前运行地址：{} · 配置启动后由内嵌 tiny_http 提供用户 Web",
-                    app.base_url
-                ),
+                format!("当前管理端地址：{} · 用户端首页 /", app.base_url),
             );
         });
         if app.server_restart_note {
             ui.add_space(5.0);
             ui.label(
-                RichText::new("监听地址或端口已更改，重启管理端后生效。")
+                RichText::new("端口或局域网监听地址已更改，重启管理端后生效。")
                     .small()
                     .color(WARN),
             );

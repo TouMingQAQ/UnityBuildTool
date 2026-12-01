@@ -1,6 +1,6 @@
 use crate::admin_api::{AdminApi, AdminError};
 use crate::backend::Backend;
-use crate::http::Service;
+use crate::http::{local_ipv4_addresses, Service};
 use eframe::egui;
 use serde_json::{json, Value};
 use std::{
@@ -440,6 +440,10 @@ pub struct AdminApp {
     pub root_config: Value,
     pub root_host: String,
     pub root_port: String,
+    pub root_lan_enabled: bool,
+    pub root_lan_addresses: Vec<String>,
+    pub available_lan_addresses: Vec<String>,
+    pub lan_copy_address: String,
     pub config: Value,
     pub saved_config: Value,
     pub status: Value,
@@ -696,6 +700,10 @@ impl AdminApp {
             root_config: json!({"schemaVersion":2,"server":{"host":"127.0.0.1","port":50345},"projects":[]}),
             root_host: "127.0.0.1".into(),
             root_port: "50345".into(),
+            root_lan_enabled: false,
+            root_lan_addresses: Vec::new(),
+            available_lan_addresses: Vec::new(),
+            lan_copy_address: String::new(),
             config: json!({}),
             saved_config: json!({}),
             status: json!({}),
@@ -1017,6 +1025,23 @@ impl AdminApp {
                     .as_str()
                     .unwrap_or("127.0.0.1")
                     .to_owned();
+                self.root_lan_enabled = self.root_config["server"]["lanEnabled"] == true;
+                self.available_lan_addresses = local_ipv4_addresses()
+                    .into_iter()
+                    .map(|ip| ip.to_string())
+                    .collect();
+                self.root_lan_addresses = self.root_config["server"]["lanAddresses"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter(|ip| {
+                        self.available_lan_addresses
+                            .iter()
+                            .any(|available| available == ip)
+                    })
+                    .map(str::to_owned)
+                    .collect();
                 self.root_port = self.root_config["server"]["port"]
                     .as_u64()
                     .unwrap_or(50345)
@@ -1522,9 +1547,9 @@ impl AdminApp {
                 }
             }
             "output" => {
-                let file = event["file"].clone();
-                self.outputs.retain(|o| o["file"] != file);
+                self.outputs.retain(|output| output["dir"] != event["dir"]);
                 self.outputs.insert(0, event);
+                self.outputs.truncate(50);
             }
             "job-end" | "done" if kind == "job-end" || event.get("end").is_some() => {
                 let end = event.get("end").unwrap_or(&event);
@@ -2388,11 +2413,20 @@ impl AdminApp {
     }
 
     pub fn save_server_settings(&mut self) {
+        if self.root_lan_enabled && self.root_lan_addresses.is_empty() {
+            self.toast(
+                "启用局域网访问时，请至少选择一个本机私有 IPv4 地址",
+                ToastKind::Error,
+            );
+            return;
+        }
         let mut root = self.root_config.clone();
         root["schemaVersion"] = json!(2);
         root["server"] = json!({
             "host": self.root_host.trim(),
             "port": self.root_port.trim().parse::<u16>().unwrap_or(50345),
+            "lanEnabled": self.root_lan_enabled,
+            "lanAddresses": self.root_lan_addresses,
         });
         self.save_root(root, "服务设置已保存", RootNext::Keep);
     }
@@ -2658,6 +2692,8 @@ impl AdminApp {
         root["server"] = json!({
             "host": self.root_host.trim(),
             "port": self.root_port.trim().parse::<u16>().unwrap_or(50345),
+            "lanEnabled": self.root_lan_enabled,
+            "lanAddresses": self.root_lan_addresses,
         });
         let mut shared_ai = None;
         if let Some(projects) = root["projects"].as_array_mut() {
@@ -2675,12 +2711,17 @@ impl AdminApp {
         if let Some(ai) = shared_ai {
             root["ai"] = ai;
         }
-        if root["server"]["port"].as_u64()
+        let server = &root["server"];
+        let previous_server = &self.root_config["server"];
+        let lan_enabled = server["lanEnabled"].as_bool().unwrap_or(false);
+        if server["port"].as_u64()
             != self
                 .base_url
                 .rsplit(':')
                 .next()
                 .and_then(|p| p.parse().ok())
+            || lan_enabled != previous_server["lanEnabled"].as_bool().unwrap_or(false)
+            || (lan_enabled && server["lanAddresses"] != previous_server["lanAddresses"])
         {
             self.server_restart_note = true;
         }

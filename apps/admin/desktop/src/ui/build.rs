@@ -523,98 +523,64 @@ fn build_outputs(ui: &mut egui::Ui, app: &mut AdminApp) {
     card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(RichText::new("构建产物").strong().size(16.0));
-            hint(ui, "点击“打开”在资源管理器中定位");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("刷新产物").clicked() {
                     app.refresh_outputs();
                 }
                 if ui.small_button("打开输出目录").clicked() {
-                    app.open_project_path("builds");
+                    app.open_project_path("success");
                 }
             });
         });
         ui.add_space(5.0);
         if app.outputs.is_empty() {
-            hint(
-                ui,
-                format!("暂无构建产物。输出目录：{}", app.cfg_str(&["outputBase"])),
-            );
+            hint(ui, "成功归档目录中暂无构建记录。");
             return;
         }
-        let outputs = app.outputs.clone();
-        let project_id = app.selected_project_id.clone();
-        egui::Grid::new("output-table")
-            .num_columns(7)
-            .striped(true)
-            .spacing([12.0, 7.0])
-            .show(ui, |ui| {
-                for title in ["产物", "平台", "版本", "构建号", "大小", "时间", ""] {
-                    ui.label(RichText::new(title).small().color(MUTED));
-                }
-                ui.end_row();
-                for output in outputs {
-                    let name = output["name"]
-                        .as_str()
-                        .or_else(|| output["file"].as_str())
-                        .or_else(|| output["dir"].as_str())
-                        .unwrap_or("未命名产物");
-                    ui.label(RichText::new(name).strong()).on_hover_text(
-                        output["file"]
-                            .as_str()
-                            .or_else(|| output["dir"].as_str())
-                            .unwrap_or(""),
-                    );
-                    ui.label(
-                        RichText::new(output["targetName"].as_str().unwrap_or(""))
-                            .small()
-                            .color(MUTED),
-                    );
-                    ui.label(
-                        RichText::new(
-                            output["version"]
-                                .as_str()
-                                .map(|version| format!("v{version}"))
-                                .unwrap_or_default(),
-                        )
-                        .small()
-                        .color(MUTED),
-                    );
-                    ui.label(
-                        RichText::new(
-                            output["versionCode"]
-                                .as_i64()
-                                .map(|code| format!("b{code}"))
-                                .unwrap_or_default(),
-                        )
-                        .small()
-                        .color(MUTED),
-                    );
-                    ui.label(
-                        RichText::new(
-                            output["size"]
-                                .as_u64()
-                                .map(crate::app::format_bytes)
-                                .unwrap_or_default(),
-                        )
-                        .small()
-                        .color(MUTED),
-                    );
-                    ui.label(
-                        RichText::new(output["date"].as_str().unwrap_or(""))
-                            .small()
-                            .color(MUTED),
-                    );
-                    if ui.small_button("打开").clicked() {
-                        let path = output["file"]
-                            .as_str()
-                            .or_else(|| output["dir"].as_str())
-                            .unwrap_or("");
-                        if !path.is_empty() {
-                            app.open_folder(Some(project_id.clone()), path);
+        let mut open_path = None;
+        for output in &app.outputs {
+            let field = |key: &str| output[key].as_str().filter(|value| !value.is_empty());
+            let name = field("name").unwrap_or("未命名构建");
+            let date = field("date").unwrap_or("日期未知");
+            let dir = field("dir").unwrap_or_default();
+            egui::CollapsingHeader::new(format!("{name}  ·  {date}"))
+                .id_salt(dir)
+                .show_background(true)
+                .show(ui, |ui| {
+                    let build_number = output["versionCode"].as_i64().map(|code| code.to_string());
+                    let size = output["size"].as_u64().map(crate::app::format_bytes);
+                    ui.horizontal_wrapped(|ui| {
+                        for (label, value) in [
+                            ("产品", field("productName")),
+                            ("平台", field("targetName")),
+                            ("版本", field("version")),
+                            ("构建号", build_number.as_deref()),
+                            ("耗时", field("duration")),
+                            ("大小", size.as_deref()),
+                        ] {
+                            hint(ui, format!("{label} {}", value.unwrap_or("—")));
                         }
+                        if output["dev"] == true {
+                            hint(ui, "DEV 包");
+                        }
+                    });
+                    if let Some(file) = field("file") {
+                        hint(ui, format!("产物 {file}"));
                     }
-                    ui.end_row();
-                }
-            });
+                    ui.horizontal_wrapped(|ui| {
+                        if !dir.is_empty() && ui.small_button("打开归档目录").clicked() {
+                            open_path = Some(dir.to_owned());
+                        }
+                        if let Some(file) = field("file") {
+                            if ui.small_button("打开产物位置").clicked() {
+                                open_path = Some(file.to_owned());
+                            }
+                        }
+                    });
+                });
+        }
+        if let Some(path) = open_path {
+            app.open_folder(Some(app.selected_project_id.clone()), &path);
+        }
     });
 }
