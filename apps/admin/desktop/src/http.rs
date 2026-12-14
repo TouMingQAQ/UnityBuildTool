@@ -7,7 +7,7 @@ use std::{
     collections::{HashMap, HashSet},
     error::Error,
     io::{Read, Write},
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{Ipv4Addr, SocketAddr, TcpListener},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -24,25 +24,75 @@ pub struct Service {
     stopping: Arc<AtomicBool>,
     threads: Mutex<Option<Vec<JoinHandle<()>>>>,
 }
+
+/// How many fresh ephemeral ports to try when an address selected for LAN access
+/// happens to be unavailable on the port assigned to the loopback listener.
+const MAX_DYNAMIC_BIND_ATTEMPTS: usize = 32;
+
+/// Bind all service addresses on one OS-assigned free port.
+///
+/// The loopback listener claims an ephemeral port first. LAN listeners are then
+/// attached to the same port so every URL shown by the app stays consistent.
+/// If a selected LAN address rejects that port, all listeners are dropped and a
+/// fresh ephemeral port is requested instead of failing application startup.
+fn bind_servers(ips: &[Ipv4Addr]) -> Result<Vec<Arc<Server>>, String> {
+    let mut last_error = None;
+    for _ in 0..MAX_DYNAMIC_BIND_ATTEMPTS {
+        let loopback = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .map_err(|error| format!("本机回环地址无法分配动态端口: {error}"))?;
+        let port = loopback
+            .local_addr()
+            .map_err(|error| format!("无法读取动态分配的端口: {error}"))?
+            .port();
+        let mut servers = vec![Arc::new(
+            Server::from_listener(loopback, None)
+                .map_err(|error| format!("无法启动本机回环地址上的用户 Web 服务: {error}"))?,
+        )];
+        let mut retry = false;
+        for ip in ips.iter().filter(|ip| !ip.is_loopback()) {
+            let address = SocketAddr::from((*ip, port));
+            match TcpListener::bind(address) {
+                Ok(listener) => match Server::from_listener(listener, None) {
+                    Ok(server) => servers.push(Arc::new(server)),
+                    Err(error) => {
+                        last_error = Some(format!("{address}: {error}"));
+                        retry = true;
+                        break;
+                    }
+                },
+                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                    last_error = Some(format!("{address}: {error}"));
+                    retry = true;
+                    break;
+                }
+                Err(error) => return Err(format!("无法监听 {address}: {error}")),
+            }
+        }
+        if !retry {
+            return Ok(servers);
+        }
+        // Dropping `servers` releases both the loopback and any LAN listeners
+        // before the next ephemeral port is requested.
+    }
+    Err(format!(
+        "连续 {MAX_DYNAMIC_BIND_ATTEMPTS} 次未能为所有监听地址分配同一个空闲端口（最后一次: {}）",
+        last_error.unwrap_or_else(|| "未知错误".into())
+    ))
+}
+
 impl Service {
     pub fn start(config: PathBuf, root: PathBuf) -> Result<(Service, String), Box<dyn Error>> {
         let backend = Backend::new(config, root.clone());
         let settings = backend.config();
-        let addresses = listen_addresses(&settings)?;
+        let ips = listen_ips(&settings)?;
         let local_addresses: HashSet<_> = local_ipv4_addresses().into_iter().collect();
-        if addresses.iter().any(|address| {
-            !address.ip().is_loopback()
-                && !matches!(address.ip(), IpAddr::V4(ip) if local_addresses.contains(&ip))
-        }) {
+        if ips
+            .iter()
+            .any(|ip| !ip.is_loopback() && !local_addresses.contains(ip))
+        {
             return Err("所选局域网 IP 不再是本机启用中的私有 IPv4 地址，请重新选择".into());
         }
-        let mut servers = Vec::with_capacity(addresses.len());
-        for address in addresses {
-            let server = Server::http(address).map_err(|error| {
-                format!("无法监听 {address}；请检查本机网卡和端口占用: {error}")
-            })?;
-            servers.push(Arc::new(server));
-        }
+        let servers = bind_servers(&ips)?;
         let addresses: HashSet<_> = servers
             .iter()
             .filter_map(|server| server.server_addr().to_ip())
@@ -230,25 +280,12 @@ pub(crate) fn local_ipv4_addresses() -> Vec<Ipv4Addr> {
     }
 }
 
-pub(crate) fn listen_addresses(config: &Value) -> Result<Vec<SocketAddr>, String> {
-    listen_addresses_from(config, &local_ipv4_addresses())
+pub(crate) fn listen_ips(config: &Value) -> Result<Vec<Ipv4Addr>, String> {
+    listen_ips_from(config, &local_ipv4_addresses())
 }
 
-fn listen_addresses_from(
-    config: &Value,
-    available: &[Ipv4Addr],
-) -> Result<Vec<SocketAddr>, String> {
+fn listen_ips_from(config: &Value, available: &[Ipv4Addr]) -> Result<Vec<Ipv4Addr>, String> {
     let settings = &config["server"];
-    let port = match settings.get("port") {
-        None => 50345,
-        Some(value) => value
-            .as_u64()
-            .and_then(|number| u16::try_from(number).ok())
-            .ok_or_else(|| "监听端口必须为 1–65535 的整数".to_owned())?,
-    };
-    if port == 0 && !cfg!(test) {
-        return Err("监听端口必须为 1–65535 的整数".into());
-    }
     let lan_enabled = match settings.get("lanEnabled") {
         None => false,
         Some(value) => value.as_bool().ok_or("局域网访问开关必须为布尔值")?,
@@ -272,10 +309,7 @@ fn listen_addresses_from(
             }
         }
     }
-    Ok(ips
-        .into_iter()
-        .map(|ip| SocketAddr::from((ip, port)))
-        .collect())
+    Ok(ips)
 }
 fn allowed_host(host: &str, addresses: &HashSet<SocketAddr>) -> bool {
     addresses.iter().any(|address| {
@@ -813,7 +847,7 @@ mod tests {
         response
     }
     #[test]
-    fn project_routes_downloads_and_fixed_port() {
+    fn project_routes_downloads_and_dynamic_port() {
         let dir = tempfile::tempdir().unwrap();
         for (project, data) in [("a", "alpha-only"), ("b", "beta-only")] {
             std::fs::create_dir_all(dir.path().join(project).join("Builds")).unwrap();
@@ -870,40 +904,59 @@ mod tests {
         assert!(get(&base, "/api/status?project=a").starts_with("HTTP/1.1 404"));
         assert!(get(&base, "/api/config?project=a").starts_with("HTTP/1.1 404"));
         let port: u16 = base.rsplit(':').next().unwrap().parse().unwrap();
-        let mut fixed = config;
-        fixed["server"]["port"] = json!(port);
-        std::fs::write(&config_path, fixed.to_string()).unwrap();
-        assert!(Service::start(config_path, dir.path().to_owned()).is_err());
+        assert_ne!(port, 0);
+
+        // Occupy a port and store it as the legacy fixed port. Startup must
+        // ignore that stored value and allocate a usable ephemeral port.
+        let busy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy_port = busy.local_addr().unwrap().port();
+        let mut legacy = config;
+        legacy["server"]["port"] = json!(busy_port);
+        std::fs::write(&config_path, legacy.to_string()).unwrap();
+
+        // A second service can run at the same time and gets its own port.
+        let (second, second_base) = Service::start(config_path, dir.path().to_owned()).unwrap();
+        let second_port: u16 = second_base.rsplit(':').next().unwrap().parse().unwrap();
+        assert_ne!(second_port, 0);
+        assert_ne!(second_port, busy_port);
+        assert_ne!(second_port, port);
+        assert!(second_base.starts_with("http://127.0.0.1:"));
+        assert!(get(&second_base, "/").contains("/p/alpha"));
+        assert!(get(&base, "/").contains("/p/alpha"));
+        second.stop();
+        drop(busy);
         service.stop();
     }
     #[test]
     fn address_and_event_scope() {
+        assert_eq!(listen_ips(&json!({})).unwrap(), vec![Ipv4Addr::LOCALHOST]);
+        // The legacy fixed port is ignored: any stored value still gets an
+        // OS-assigned ephemeral port at startup.
         assert_eq!(
-            listen_addresses(&json!({})).unwrap(),
-            vec!["127.0.0.1:50345".parse::<SocketAddr>().unwrap()]
-        );
-        assert!(listen_addresses(&json!({"server":{"port":65536}})).is_err());
-        assert_eq!(
-            listen_addresses(&json!({"server":{"host":"0.0.0.0"}})).unwrap(),
-            vec!["127.0.0.1:50345".parse::<SocketAddr>().unwrap()]
+            listen_ips(&json!({"server":{"port":50345}})).unwrap(),
+            vec![Ipv4Addr::LOCALHOST]
         );
         assert_eq!(
-            listen_addresses_from(&json!({"server":{"lanEnabled":true,"lanAddresses":["192.168.1.24","10.0.0.7"],"port":50345}}), &["192.168.1.24".parse().unwrap(), "10.0.0.7".parse().unwrap()]).unwrap(),
+            listen_ips(&json!({"server":{"host":"0.0.0.0","port":65536}})).unwrap(),
+            vec![Ipv4Addr::LOCALHOST]
+        );
+        assert_eq!(
+            listen_ips_from(&json!({"server":{"lanEnabled":true,"lanAddresses":["192.168.1.24","10.0.0.7"],"port":50345}}), &["192.168.1.24".parse().unwrap(), "10.0.0.7".parse().unwrap()]).unwrap(),
             vec![
-                "127.0.0.1:50345".parse::<SocketAddr>().unwrap(),
-                "192.168.1.24:50345".parse::<SocketAddr>().unwrap(),
-                "10.0.0.7:50345".parse::<SocketAddr>().unwrap(),
+                Ipv4Addr::LOCALHOST,
+                "192.168.1.24".parse::<Ipv4Addr>().unwrap(),
+                "10.0.0.7".parse::<Ipv4Addr>().unwrap(),
             ]
         );
-        assert!(listen_addresses(
-            &json!({"server":{"lanEnabled":true,"port":50345,"lanAddresses":[]}})
-        )
-        .is_err());
-        assert!(listen_addresses(
+        assert!(
+            listen_ips(&json!({"server":{"lanEnabled":true,"port":50345,"lanAddresses":[]}}))
+                .is_err()
+        );
+        assert!(listen_ips(
             &json!({"server":{"lanEnabled":true,"port":50345,"lanAddresses":["8.8.8.8"]}})
         )
         .is_err());
-        assert!(listen_addresses(
+        assert!(listen_ips(
             &json!({"server":{"lanEnabled":true,"port":50345,"lanAddresses":["127.0.0.1"]}})
         )
         .is_err());

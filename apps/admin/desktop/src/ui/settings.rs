@@ -200,9 +200,18 @@ fn server_settings(ui: &mut egui::Ui, app: &mut AdminApp) {
     card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(RichText::new("全局 Web 服务").strong().size(16.0));
-            hint(ui, "用户 Web、项目页面与构建 API 共用此监听地址");
+            hint(
+                ui,
+                "用户 Web、项目页面与构建 API 共用此监听地址，启动时自动分配空闲端口",
+            );
         });
         ui.add_space(5.0);
+        let current_port = app
+            .base_url
+            .rsplit(':')
+            .next()
+            .unwrap_or_default()
+            .to_owned();
         egui::Grid::new("server-settings-grid")
             .num_columns(2)
             .spacing([12.0, 8.0])
@@ -231,21 +240,21 @@ fn server_settings(ui: &mut egui::Ui, app: &mut AdminApp) {
                         if app.available_lan_addresses.is_empty() {
                             hint(ui, "未检测到已启用的本机私有 IPv4 地址。请检查网卡后重启管理端。");
                         } else {
-                            hint(ui, "127.0.0.1 始终可用；选中地址同时使用上方端口监听，仅包含当前已启用的私有 IPv4 网卡。");
+                            hint(ui, "127.0.0.1 始终可用；选中地址同时使用当前动态端口监听，仅包含当前已启用的私有 IPv4 网卡。");
                         }
                     });
                     ui.end_row();
                 }
 
-                ui.label(RichText::new("固定端口").small().color(MUTED));
+                ui.label(RichText::new("监听端口").small().color(MUTED));
                 ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut app.root_port)
-                            .desired_width(110.0)
-                            .char_limit(5)
-                            .hint_text("50345"),
+                    ui.label(RichText::new("动态分配").strong().color(OK));
+                    hint(
+                        ui,
+                        format!(
+                            "当前端口 {current_port}；每次启动由系统选择空闲端口，重启后地址可能变化"
+                        ),
                     );
-                    hint(ui, "0 表示随机端口；修改后重启管理端生效");
                 });
                 ui.end_row();
             });
@@ -262,7 +271,7 @@ fn server_settings(ui: &mut egui::Ui, app: &mut AdminApp) {
         if app.server_restart_note {
             ui.add_space(5.0);
             ui.label(
-                RichText::new("端口或局域网监听地址已更改，重启管理端后生效。")
+                RichText::new("局域网监听设置已更改，重启管理端后生效。")
                     .small()
                     .color(WARN),
             );

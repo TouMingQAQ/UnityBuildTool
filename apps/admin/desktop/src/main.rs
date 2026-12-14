@@ -4,6 +4,7 @@ mod admin_api;
 mod app;
 mod backend;
 mod http;
+mod instance;
 mod ui;
 
 use app::AdminApp;
@@ -27,6 +28,21 @@ fn config_paths() -> Result<(PathBuf, PathBuf), String> {
 }
 
 fn main() {
+    // Keep the guard alive for the entire lifetime of the primary process.
+    let _instance = match instance::acquire() {
+        Ok(Some(guard)) => guard,
+        Ok(None) => {
+            if !instance::activate_existing() {
+                eprintln!("管理端已在运行，但未找到现有窗口；请在系统托盘中打开管理端");
+            }
+            return;
+        }
+        Err(error) => {
+            eprintln!("管理端启动失败: {error}");
+            show_error(&format!("管理端启动失败：\n{error}"));
+            std::process::exit(1);
+        }
+    };
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
         let (config, runtime_root) =
             config_paths().map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
@@ -34,7 +50,7 @@ fn main() {
         println!("TBUILDTOOL_READY {base_url}");
         let icon = eframe::icon_data::from_png_bytes(include_bytes!("../icons/icon.png")).ok();
         let mut viewport = egui::ViewportBuilder::default()
-            .with_title("UnityBuildTool 管理端")
+            .with_title(instance::WINDOW_TITLE)
             .with_app_id("com.unitybuildtool.admin")
             .with_inner_size([800.0, 600.0])
             .with_min_inner_size([640.0, 480.0]);
@@ -47,7 +63,7 @@ fn main() {
             ..Default::default()
         };
         eframe::run_native(
-            "UnityBuildTool 管理端",
+            instance::WINDOW_TITLE,
             options,
             Box::new(move |cc| Ok(Box::new(AdminApp::new(cc, service, base_url)))),
         )?;

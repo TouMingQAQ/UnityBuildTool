@@ -99,11 +99,17 @@ pub fn draw_shell(app: &mut AdminApp, root: &mut egui::Ui) {
                     save_indicator(app, ui);
                     ui.separator();
                     if app.root_lan_enabled && !app.root_lan_addresses.is_empty() {
+                        let port = app
+                            .base_url
+                            .rsplit(':')
+                            .next()
+                            .unwrap_or_default()
+                            .to_owned();
                         let options: Vec<_> = app
                             .root_lan_addresses
                             .iter()
                             .filter(|address| app.available_lan_addresses.contains(address))
-                            .map(|address| format!("http://{address}:{}", app.root_port))
+                            .map(|address| format!("http://{address}:{port}"))
                             .collect();
                         if !options
                             .iter()
@@ -811,7 +817,7 @@ pub fn draw_overlays(app: &mut AdminApp, ctx: &egui::Context) {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label("新的端口或局域网监听地址已保存。请重启管理端，使用户 Web 服务应用更改。");
+                ui.label("新的局域网监听设置已保存。请重启管理端，使用户 Web 服务应用更改。");
                 if ui.button("知道了").clicked() {
                     app.server_restart_note = false;
                 }

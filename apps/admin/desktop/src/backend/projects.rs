@@ -16,7 +16,6 @@ pub(super) fn migrate(mut cfg: Value) -> Value {
         return cfg;
     }
     let ai = cfg.get("ai").cloned();
-    let port = cfg.get("serverPort").cloned().unwrap_or(json!(50345));
     if !cfg.is_object() {
         cfg = json!({});
     }
@@ -25,7 +24,8 @@ pub(super) fn migrate(mut cfg: Value) -> Value {
     cfg["name"] = json!("默认项目");
     cfg["enabled"] = json!(true);
     cfg.as_object_mut().unwrap().remove("ai");
-    let mut root = json!({"schemaVersion":2,"server":{"port":port,"host":"127.0.0.1","lanEnabled":false,"lanAddresses":[]},"projects":[cfg]});
+    // The native service always uses an OS-assigned ephemeral port now.
+    let mut root = json!({"schemaVersion":2,"server":{"port":0,"host":"127.0.0.1","lanEnabled":false,"lanAddresses":[]},"projects":[cfg]});
     if let Some(ai) = ai {
         root["ai"] = ai;
     }

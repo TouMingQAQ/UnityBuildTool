@@ -416,6 +416,7 @@ pub struct AdminApp {
     pub page_enter_time: f64,
     pub base_url: String,
     pub visible: bool,
+    window_focused: bool,
     pub build_drawer_open: bool,
     pub brand_icon: Option<egui::TextureHandle>,
     service: Option<Service>,
@@ -439,7 +440,6 @@ pub struct AdminApp {
     pub projects: Vec<Value>,
     pub root_config: Value,
     pub root_host: String,
-    pub root_port: String,
     pub root_lan_enabled: bool,
     pub root_lan_addresses: Vec<String>,
     pub available_lan_addresses: Vec<String>,
@@ -676,6 +676,7 @@ impl AdminApp {
             page_enter_time: 0.0,
             base_url,
             visible: true,
+            window_focused: false,
             build_drawer_open: false,
             brand_icon,
             service: Some(service),
@@ -697,9 +698,8 @@ impl AdminApp {
             root_loading: false,
             selected_project_id: String::new(),
             projects: Vec::new(),
-            root_config: json!({"schemaVersion":2,"server":{"host":"127.0.0.1","port":50345},"projects":[]}),
+            root_config: json!({"schemaVersion":2,"server":{"host":"127.0.0.1","port":0},"projects":[]}),
             root_host: "127.0.0.1".into(),
-            root_port: "50345".into(),
             root_lan_enabled: false,
             root_lan_addresses: Vec::new(),
             available_lan_addresses: Vec::new(),
@@ -1042,10 +1042,6 @@ impl AdminApp {
                     })
                     .map(str::to_owned)
                     .collect();
-                self.root_port = self.root_config["server"]["port"]
-                    .as_u64()
-                    .unwrap_or(50345)
-                    .to_string();
                 if self.selected_project_id.is_empty()
                     || !self
                         .projects
@@ -2424,7 +2420,8 @@ impl AdminApp {
         root["schemaVersion"] = json!(2);
         root["server"] = json!({
             "host": self.root_host.trim(),
-            "port": self.root_port.trim().parse::<u16>().unwrap_or(50345),
+            // The HTTP service always binds an OS-assigned ephemeral port.
+            "port": 0,
             "lanEnabled": self.root_lan_enabled,
             "lanAddresses": self.root_lan_addresses,
         });
@@ -2691,7 +2688,8 @@ impl AdminApp {
         }
         root["server"] = json!({
             "host": self.root_host.trim(),
-            "port": self.root_port.trim().parse::<u16>().unwrap_or(50345),
+            // Keep the persisted schema compatible; 0 means dynamic port.
+            "port": 0,
             "lanEnabled": self.root_lan_enabled,
             "lanAddresses": self.root_lan_addresses,
         });
@@ -2714,13 +2712,7 @@ impl AdminApp {
         let server = &root["server"];
         let previous_server = &self.root_config["server"];
         let lan_enabled = server["lanEnabled"].as_bool().unwrap_or(false);
-        if server["port"].as_u64()
-            != self
-                .base_url
-                .rsplit(':')
-                .next()
-                .and_then(|p| p.parse().ok())
-            || lan_enabled != previous_server["lanEnabled"].as_bool().unwrap_or(false)
+        if lan_enabled != previous_server["lanEnabled"].as_bool().unwrap_or(false)
             || (lan_enabled && server["lanAddresses"] != previous_server["lanAddresses"])
         {
             self.server_restart_note = true;
@@ -3187,6 +3179,14 @@ impl AdminApp {
 impl eframe::App for AdminApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_events(ctx);
+        // A second launch activates this window through the OS. When focus is
+        // regained after being hidden to the tray, keep our visibility state
+        // in sync with the real window so tray toggling continues to work.
+        let focused_now = ctx.input(|input| input.viewport().focused.unwrap_or(false));
+        if focused_now && !self.window_focused {
+            self.visible = true;
+        }
+        self.window_focused = focused_now;
         if ctx.input(|input| input.viewport().close_requested()) {
             if self.quitting {
                 return;
