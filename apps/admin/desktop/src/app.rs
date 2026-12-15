@@ -1170,7 +1170,8 @@ impl AdminApp {
                     }
                 );
                 self.sync_nodes_with_profiles();
-                self.initialize_build_selection();
+                // A scan may complete after the user has explicitly cleared all nodes.
+                self.retain_active_selection();
                 self.toast(
                     if fallback {
                         "扫描完成：旧版 Unity 工程已使用项目默认配置".into()
@@ -1729,17 +1730,16 @@ impl AdminApp {
         {
             self.build_group = "all".into();
         }
-        let ids = self.active_group_node_ids();
         if self.build_selection.is_empty() {
-            self.build_selection = ids.into_iter().collect();
+            self.build_selection = self.active_group_node_ids().into_iter().collect();
         } else {
-            let available = self
-                .build_nodes()
-                .iter()
-                .filter_map(|node| node["id"].as_str().map(str::to_owned))
-                .collect::<HashSet<_>>();
-            self.build_selection.retain(|id| available.contains(id));
+            self.retain_active_selection();
         }
+    }
+
+    fn retain_active_selection(&mut self) {
+        let available: HashSet<_> = self.active_group_node_ids().into_iter().collect();
+        self.build_selection.retain(|id| available.contains(id));
     }
 
     fn initialize_check_targets(&mut self) {
@@ -2001,15 +2001,11 @@ impl AdminApp {
     }
 
     pub fn selected_build_nodes(&self) -> Vec<Value> {
-        self.build_nodes()
-            .into_iter()
-            .filter(|node| {
-                node["id"]
-                    .as_str()
-                    .map(|id| self.build_selection.contains(id))
-                    .unwrap_or(false)
-            })
-            .collect()
+        selected_nodes_in_group(
+            self.build_nodes(),
+            self.active_group_node_ids(),
+            &self.build_selection,
+        )
     }
 
     pub fn build_body(&self) -> Value {
@@ -2359,6 +2355,7 @@ impl AdminApp {
         }));
         self.set_cfg(&["buildGroups"], Value::Array(groups));
         self.build_group = id;
+        self.build_selection.clear();
         self.set_cfg(&["activeBuildGroupId"], json!(self.build_group));
     }
 
@@ -2388,6 +2385,7 @@ impl AdminApp {
             self.set_cfg(&["buildNodes"], Value::Array(nodes));
         }
         self.set_cfg(&["buildGroups"], Value::Array(groups));
+        self.retain_active_selection();
     }
 
     pub fn move_vcs_node(&mut self, node_id: &str, group_id: Option<&str>) {
@@ -2889,7 +2887,7 @@ impl AdminApp {
     pub fn start_build(&mut self) {
         if self.selected_build_nodes().is_empty() {
             self.toast("当前构建选择为空，请先选择节点", ToastKind::Error);
-            self.page = Page::Profiles;
+            self.page = Page::Build;
             return;
         }
         self.ensure_saved_then(DeferredAction::StartBuild(self.build_body()));
@@ -3506,9 +3504,40 @@ pub fn mutex<T>(value: T) -> Mutex<T> {
 
 pub fn _kept_types(_: Instant, _: Duration) {}
 
+// Group membership can change after a checkbox was set (e.g. drag and drop).
+fn selected_nodes_in_group(
+    nodes: Vec<Value>,
+    ids: Vec<String>,
+    selected: &HashSet<String>,
+) -> Vec<Value> {
+    let active: HashSet<_> = ids.into_iter().collect();
+    nodes
+        .into_iter()
+        .filter(|node| {
+            node["id"]
+                .as_str()
+                .is_some_and(|id| active.contains(id) && selected.contains(id))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_windows_selection_never_enters_android_queue() {
+        let nodes = vec![
+            json!({"id":"win"}),
+            json!({"id":"apk"}),
+            json!({"id":"other"}),
+        ];
+        let selected = HashSet::from(["win".to_owned(), "apk".to_owned()]);
+        let queue =
+            selected_nodes_in_group(nodes.clone(), vec!["apk".into(), "other".into()], &selected);
+        assert_eq!(queue, vec![nodes[1].clone()]);
+        assert!(selected_nodes_in_group(nodes, vec![], &selected).is_empty());
+    }
 
     fn ids(value: &Value) -> Vec<&str> {
         value

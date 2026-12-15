@@ -8,29 +8,35 @@ use egui::RichText;
 use serde_json::Value;
 
 pub fn draw(ui: &mut egui::Ui, app: &mut AdminApp) {
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    section_title(
-                        ui,
-                        "Profile 与节点",
-                        "扫描 Build Profile，配置平台、归档、签名与构建前版本步骤",
-                    );
-                    hint(ui, "节点可拖拽归组和排序；修改会自动保存。");
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if app.scan_summary.is_empty() {
-                        pill(ui, "未扫描", MUTED);
-                    } else {
-                        pill(ui, &format!("{} 个 Profile", app.profiles.len()), ACCENT);
-                    }
-                });
-            });
-            ui.add_space(10.0);
-            project_scan(ui, app);
-            ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            section_title(
+                ui,
+                "Profile 与节点",
+                "扫描 Build Profile，配置平台、归档、签名与构建前版本步骤",
+            );
+            hint(
+                ui,
+                "拖拽节点可归组和排序，修改自动保存。勾选仅在当前构建组内生效。",
+            );
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if app.scan_summary.is_empty() {
+                pill(ui, "未扫描", MUTED);
+            } else {
+                pill(ui, &format!("{} 个 Profile", app.profiles.len()), ACCENT);
+            }
+        });
+    });
+    ui.add_space(10.0);
+    super::sections(
+        ui,
+        "profiles",
+        &["Profile 扫描", "打包节点与分组"],
+        |ui, tab| {
+            if tab == 0 {
+                return project_scan(ui, app);
+            }
             ui.horizontal_wrapped(|ui| {
                 if ui.add(primary_button("添加打包节点")).clicked() {
                     app.open_build_editor(None, None);
@@ -67,7 +73,8 @@ pub fn draw(ui: &mut egui::Ui, app: &mut AdminApp) {
                     });
                 });
             }
-        });
+        },
+    );
 }
 
 fn project_scan(ui: &mut egui::Ui, app: &mut AdminApp) {
@@ -527,7 +534,7 @@ pub fn draw_build_editor(app: &mut AdminApp, ctx: &egui::Context) {
                             ui.label(RichText::new("自定义构建目录").small().color(MUTED));
                             ui.add(
                                 egui::TextEdit::singleline(&mut editor.custom_build_dir)
-                                    .hint_text("留空默认 Builds/{节点名}")
+                                    .hint_text("留空默认 Builds/{平台}/{节点名}")
                                     .desired_width(400.0),
                             );
                         });

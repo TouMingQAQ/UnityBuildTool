@@ -12,51 +12,52 @@ const DEFAULT_ARTIFACT_TEMPLATE: &str =
 
 pub fn draw(ui: &mut egui::Ui, app: &mut AdminApp) {
     let busy = app.busy();
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    section_title(
-                        ui,
-                        "设置",
-                        "项目管理、全局服务、Unity 引擎、Android 工具与 AI 诊断",
-                    );
-                    hint(
-                        ui,
-                        "项目设置按项目独立保存；AI 和 Web 服务为全局配置。",
-                    );
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if busy {
-                        pill(ui, "任务运行中，写入已锁定", WARN);
-                    } else if app.save_error.is_some() {
-                        pill(ui, "配置保存失败", ERR);
-                    } else if app.config_loaded && app.config != app.saved_config {
-                        pill(ui, "正在自动保存", ACCENT);
-                    } else {
-                        pill(ui, "配置已同步", OK);
-                    }
-                });
-            });
-            ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            section_title(
+                ui,
+                "设置",
+                "项目管理、全局服务、Unity 引擎、Android 工具与 AI 诊断",
+            );
+            hint(ui, "项目设置按项目独立保存；AI 和 Web 服务为全局配置。");
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if busy {
+                pill(ui, "任务运行中，写入已锁定", WARN);
+            } else if app.save_error.is_some() {
+                pill(ui, "配置保存失败", ERR);
+            } else if app.config_loaded && app.config != app.saved_config {
+                pill(ui, "正在自动保存", ACCENT);
+            } else {
+                pill(ui, "配置已同步", OK);
+            }
+        });
+    });
+    ui.add_space(10.0);
 
-            ui.add_enabled_ui(!busy, |ui| {
-                project_management(ui, app);
-                ui.add_space(10.0);
-                server_settings(ui, app);
-                ui.add_space(10.0);
-                engine_settings(ui, app);
-                ui.add_space(10.0);
-                naming_and_archive(ui, app);
-                ui.add_space(10.0);
-                android_tools(ui, app);
-                ui.add_space(10.0);
-                network_and_ai(ui, app);
-                ui.add_space(10.0);
-                application_paths(ui, app);
-                ui.add_space(10.0);
-                project_paths(ui, app);
+    super::sections(
+        ui,
+        "settings",
+        &[
+            "项目管理",
+            "Web 服务",
+            "Unity",
+            "命名与归档",
+            "Android",
+            "网络与 AI",
+            "应用路径",
+            "项目路径",
+        ],
+        |ui, tab| {
+            ui.add_enabled_ui(!busy, |ui| match tab {
+                0 => project_management(ui, app),
+                1 => server_settings(ui, app),
+                2 => engine_settings(ui, app),
+                3 => naming_and_archive(ui, app),
+                4 => android_tools(ui, app),
+                5 => network_and_ai(ui, app),
+                6 => application_paths(ui, app),
+                _ => project_paths(ui, app),
             });
 
             if busy {
@@ -66,7 +67,8 @@ pub fn draw(ui: &mut egui::Ui, app: &mut AdminApp) {
                     "构建、环境检测或版本更新运行/排队期间，服务端拒绝修改项目配置。请停止任务后再编辑。",
                 );
             }
-        });
+        },
+    );
 }
 
 fn project_management(ui: &mut egui::Ui, app: &mut AdminApp) {

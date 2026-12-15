@@ -9,74 +9,78 @@ use egui::RichText;
 use serde_json::Value;
 
 pub fn draw(ui: &mut egui::Ui, app: &mut AdminApp) {
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    section_title(
-                        ui,
-                        "版本管理",
-                        "Git / SVN 节点分组 · 还原未提交 → 切换分支 → 远端在线才更新",
-                    );
-                    hint(
-                        ui,
-                        "拖动手柄可排序或归组；构建节点可绑定这些分组作为构建前步骤。",
-                    );
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let state = app.vcs_job["state"].as_str().unwrap_or("idle");
-                    pill(ui, status_label(state), status_color(state));
-                });
-            });
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                if ui.add(primary_button("添加节点")).clicked() {
-                    app.open_vcs_editor(None);
-                }
-                if ui.add(secondary_button("新建分组")).clicked() {
-                    app.add_vcs_group();
-                }
-                if ui.add(secondary_button("全部更新")).clicked() {
-                    let ids = app
-                        .vcs_nodes()
-                        .iter()
-                        .filter_map(|node| node["id"].as_str().map(str::to_owned))
-                        .collect();
-                    app.start_vcs_update(ids);
-                }
-                if ui.button("重新探测全部").clicked() {
-                    app.probe_vcs_all();
-                }
-                if ui.add(danger_button("停止")).clicked() {
-                    app.stop_vcs();
-                }
-                if let Some(end) = app.vcs_job.get("end").filter(|end| end.is_object()) {
-                    let ok = end["ok"].as_bool() == Some(true);
-                    pill(
-                        ui,
-                        if ok { "更新完成" } else { "更新失败" },
-                        if ok { OK } else { ERR },
-                    );
-                }
-            });
-            ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            section_title(
+                ui,
+                "版本管理",
+                "Git / SVN 节点分组 · 还原未提交 → 切换分支 → 远端在线才更新",
+            );
+            hint(
+                ui,
+                "拖动手柄可排序或归组；构建节点可绑定这些分组作为构建前步骤。",
+            );
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let state = app.vcs_job["state"].as_str().unwrap_or("idle");
+            pill(ui, status_label(state), status_color(state));
+        });
+    });
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
+        if ui.add(primary_button("添加节点")).clicked() {
+            app.open_vcs_editor(None);
+        }
+        if ui.add(secondary_button("新建分组")).clicked() {
+            app.add_vcs_group();
+        }
+        if ui.add(secondary_button("全部更新")).clicked() {
+            let ids = app
+                .vcs_nodes()
+                .iter()
+                .filter_map(|node| node["id"].as_str().map(str::to_owned))
+                .collect();
+            app.start_vcs_update(ids);
+        }
+        if ui.button("重新探测全部").clicked() {
+            app.probe_vcs_all();
+        }
+        if ui.add(danger_button("停止")).clicked() {
+            app.stop_vcs();
+        }
+        if let Some(end) = app.vcs_job.get("end").filter(|end| end.is_object()) {
+            let ok = end["ok"].as_bool() == Some(true);
+            pill(
+                ui,
+                if ok { "更新完成" } else { "更新失败" },
+                if ok { OK } else { ERR },
+            );
+        }
+    });
+    ui.add_space(10.0);
 
-            let groups = app.vcs_groups();
-            let ungrouped = app.ungrouped_vcs_nodes();
-            vcs_drop_card(ui, app, None, "未分组节点", ungrouped);
-            for group in groups {
-                let id = group["id"].as_str().unwrap_or("").to_owned();
-                let name = group["name"].as_str().unwrap_or("版本分组").to_owned();
-                let nodes = group["nodeIds"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|id| app.vcs_nodes().into_iter().find(|node| node["id"] == *id))
-                    .collect::<Vec<_>>();
-                vcs_drop_card(ui, app, Some(&id), &name, nodes);
+    super::sections(
+        ui,
+        "vcs",
+        &["版本节点与分组", "更新日志"],
+        |ui, tab| {
+            if tab == 0 {
+                let groups = app.vcs_groups();
+                let ungrouped = app.ungrouped_vcs_nodes();
+                vcs_drop_card(ui, app, None, "未分组节点", ungrouped);
+                for group in groups {
+                    let id = group["id"].as_str().unwrap_or("").to_owned();
+                    let name = group["name"].as_str().unwrap_or("版本分组").to_owned();
+                    let nodes = group["nodeIds"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|id| app.vcs_nodes().into_iter().find(|node| node["id"] == *id))
+                        .collect::<Vec<_>>();
+                    vcs_drop_card(ui, app, Some(&id), &name, nodes);
+                }
+                return;
             }
-            ui.add_space(8.0);
             let ctx = ui.ctx().clone();
             card(ui, |ui| {
                 draw_log_panel(
@@ -88,7 +92,8 @@ pub fn draw(ui: &mut egui::Ui, app: &mut AdminApp) {
                     300.0,
                 );
             });
-        });
+        },
+    );
 }
 
 fn vcs_drop_card(

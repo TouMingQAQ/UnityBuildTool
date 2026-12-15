@@ -14,6 +14,97 @@ pub mod profiles;
 pub mod settings;
 pub mod vcs;
 
+fn select_section(ui: &egui::Ui, page: &str, index: usize) {
+    let id = egui::Id::unique(("sections", page));
+    ui.ctx().data_mut(|data| data.insert_temp(id, index));
+}
+
+/// Keep navigation visible, with independent scroll positions for each section.
+fn sections(
+    ui: &mut egui::Ui,
+    page: &str,
+    labels: &[&str],
+    content: impl FnOnce(&mut egui::Ui, usize),
+) {
+    let id = egui::Id::unique(("sections", page));
+    let mut active = ui
+        .ctx()
+        .data(|data| data.get_temp::<usize>(id))
+        .unwrap_or_default();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().button_padding = egui::vec2(12.0, 7.0);
+        for (index, label) in labels.iter().enumerate() {
+            if ui.selectable_value(&mut active, index, *label).changed() {
+                select_section(ui, page, active);
+            }
+        }
+    });
+    ui.separator();
+    ui.add_space(4.0);
+    egui::ScrollArea::vertical()
+        .id_salt((page, active))
+        .auto_shrink([false, false])
+        .show(ui, |ui| content(ui, active));
+}
+
+#[test]
+fn log_jump_reaches_bottom_without_following_new_messages() {
+    let ctx = egui::Context::default();
+    for (height, jump, expected) in [
+        (500.0, false, 0.0),
+        (500.0, true, 400.0),
+        (600.0, false, 400.0),
+    ] {
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let area = egui::ScrollArea::vertical()
+                .max_height(100.0)
+                .stick_to_bottom(false)
+                .animated(!jump)
+                .show(ui, |ui| {
+                    ui.allocate_space(egui::vec2(100.0, height));
+                    if jump {
+                        scroll_log_to_bottom(ui);
+                    }
+                });
+            assert!(
+                (area.state.offset().y - expected).abs() < 1.0,
+                "offset {}",
+                area.state.offset().y
+            );
+        });
+        output.drop_without_applying_deltas();
+    }
+}
+
+#[test]
+fn section_navigation_is_independent_across_pages() {
+    let ctx = egui::Context::default();
+    for (page, target, expected) in [
+        ("monitor", None, 0),
+        ("monitor", Some(2), 2),
+        ("settings", None, 0),
+        ("monitor", None, 2),
+    ] {
+        let mut rendered = None;
+        let output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_max_width(180.0);
+            if let Some(index) = target {
+                select_section(ui, page, index);
+            }
+            sections(
+                ui,
+                page,
+                &["Overview", "Scheduler", "Resources"],
+                |_, index| {
+                    rendered = Some(index);
+                },
+            );
+        });
+        output.drop_without_applying_deltas();
+        assert_eq!(rendered, Some(expected));
+    }
+}
+
 pub fn draw_shell(app: &mut AdminApp, root: &mut egui::Ui) {
     egui::Panel::top("admin-top")
         .exact_size(64.0)
@@ -613,6 +704,19 @@ pub fn toggle(ui: &mut egui::Ui, value: &mut bool, label: &str, enabled: bool) -
         .changed()
 }
 
+fn log_bottom_button(ui: &mut egui::Ui) -> bool {
+    ui.button("回到底部")
+        .on_hover_text("跳到最后一条可见日志，保留自动滚动设置")
+        .clicked()
+}
+
+fn scroll_log_to_bottom(ui: &egui::Ui) {
+    ui.scroll_to_cursor_animation(
+        Some(egui::Align::BOTTOM),
+        egui::style::ScrollAnimation::none(),
+    );
+}
+
 pub fn draw_log_panel(
     ui: &mut egui::Ui,
     ctx: &egui::Context,
@@ -621,7 +725,8 @@ pub fn draw_log_panel(
     clear: impl FnOnce(&mut crate::app::LogPanel),
     max_height: f32,
 ) {
-    ui.horizontal(|ui| {
+    let mut jump = false;
+    ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(title).strong());
         ui.add(
             egui::TextEdit::singleline(&mut log.search)
@@ -635,6 +740,7 @@ pub fn draw_log_panel(
             clear(log);
         }
         ui.checkbox(&mut log.follow, "自动滚动");
+        jump = log_bottom_button(ui);
         ui.label(
             RichText::new(format!("{} 行", log.lines.len()))
                 .small()
@@ -649,6 +755,7 @@ pub fn draw_log_panel(
         .show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .stick_to_bottom(log.follow)
+                .animated(!jump)
                 .max_height(max_height)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -665,6 +772,9 @@ pub fn draw_log_panel(
                         .wrap_mode(egui::TextWrapMode::Extend)
                         .selectable(true),
                     );
+                    if jump {
+                        scroll_log_to_bottom(ui);
+                    }
                 });
         });
 }

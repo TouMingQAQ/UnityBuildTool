@@ -4,10 +4,7 @@ use eframe::egui;
 use egui::RichText;
 
 pub fn draw(ui: &mut egui::Ui, app: &AdminApp) {
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
+    ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     section_title(
                         ui,
@@ -23,24 +20,32 @@ pub fn draw(ui: &mut egui::Ui, app: &AdminApp) {
                     pill(ui, "Windows 原生 egui", ACCENT);
                 });
             });
-            ui.add_space(10.0);
+    ui.add_space(10.0);
 
-            quick_start(ui, app);
-            ui.add_space(10.0);
-            build_guide(ui);
-            ui.add_space(10.0);
-            profiles_and_nodes_guide(ui);
-            ui.add_space(10.0);
-            check_and_vcs_guide(ui);
-            ui.add_space(10.0);
-            settings_guide(ui);
-            ui.add_space(10.0);
-            tray_lifecycle_guide(ui);
-            ui.add_space(10.0);
-            files_and_upgrade_guide(ui);
-            ui.add_space(10.0);
-            troubleshooting_guide(ui);
-        });
+    super::sections(
+        ui,
+        "help",
+        &[
+            "快速开始",
+            "构建",
+            "Profile 与节点",
+            "检测与版本",
+            "设置",
+            "托盘",
+            "文件与升级",
+            "故障排查",
+        ],
+        |ui, tab| match tab {
+            0 => quick_start(ui, app),
+            1 => build_guide(ui),
+            2 => profiles_and_nodes_guide(ui),
+            3 => check_and_vcs_guide(ui),
+            4 => settings_guide(ui),
+            5 => tray_lifecycle_guide(ui),
+            6 => files_and_upgrade_guide(ui),
+            _ => troubleshooting_guide(ui),
+        },
+    );
 }
 
 fn quick_start(ui: &mut egui::Ui, app: &AdminApp) {
@@ -110,7 +115,7 @@ fn build_guide(ui: &mut egui::Ui) {
             item(
                 ui,
                 "构建组",
-                "构建组只用于筛选节点。选择组后可全选当前组或手动勾选；开始构建只执行勾选项。",
+                "切换构建组时默认全选该组，可手动调整。开始构建只执行当前组中勾选的节点。",
             );
             item(
                 ui,

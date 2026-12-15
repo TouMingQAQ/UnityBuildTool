@@ -9,60 +9,62 @@ use egui::RichText;
 
 pub fn draw(ui: &mut egui::Ui, app: &mut AdminApp) {
     let panel_rect = ui.max_rect();
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    section_title(ui, "构建", "选择节点、校验命令并跟踪原生构建进度");
-                    hint(
-                        ui,
-                        format!(
-                            "{} · {}",
-                            app.current_project()
-                                .and_then(|project| project["name"].as_str())
-                                .unwrap_or("未选择项目"),
-                            app.cfg_str(&["projectPath"])
-                        ),
-                    );
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let state = [&app.job, &app.check_job, &app.vcs_job]
-                        .into_iter()
-                        .filter_map(|job| job["state"].as_str())
-                        .find(|state| matches!(*state, "queued" | "starting" | "running"))
-                        .unwrap_or("idle");
-                    ui.label(
-                        RichText::new(format!("● {}", super::task_label(app)))
-                            .small()
-                            .strong()
-                            .color(status_color(state)),
-                    );
-                    let label = if app.build_drawer_open {
-                        "收起详情"
-                    } else {
-                        "构建详情"
-                    };
-                    let button = if app.busy() {
-                        primary_button(label)
-                    } else {
-                        secondary_button(label)
-                    };
-                    if ui
-                        .add(button)
-                        .on_hover_text("查看当前构建进度与实时日志")
-                        .clicked()
-                    {
-                        app.build_drawer_open = !app.build_drawer_open;
-                    }
-                });
-            });
-            ui.add_space(10.0);
-
-            build_selection(ui, app);
-            ui.add_space(10.0);
-            build_outputs(ui, app);
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            section_title(ui, "构建", "选择节点、校验命令并跟踪原生构建进度");
+            hint(
+                ui,
+                format!(
+                    "{} · {}",
+                    app.current_project()
+                        .and_then(|project| project["name"].as_str())
+                        .unwrap_or("未选择项目"),
+                    app.cfg_str(&["projectPath"])
+                ),
+            );
         });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let state = [&app.job, &app.check_job, &app.vcs_job]
+                .into_iter()
+                .filter_map(|job| job["state"].as_str())
+                .find(|state| matches!(*state, "queued" | "starting" | "running"))
+                .unwrap_or("idle");
+            ui.label(
+                RichText::new(format!("● {}", super::task_label(app)))
+                    .small()
+                    .strong()
+                    .color(status_color(state)),
+            );
+            let label = if app.build_drawer_open {
+                "收起详情"
+            } else {
+                "构建详情"
+            };
+            let button = if app.busy() {
+                primary_button(label)
+            } else {
+                secondary_button(label)
+            };
+            if ui
+                .add(button)
+                .on_hover_text("查看当前构建进度与实时日志")
+                .clicked()
+            {
+                app.build_drawer_open = !app.build_drawer_open;
+            }
+        });
+    });
+    ui.add_space(10.0);
+
+    super::sections(
+        ui,
+        "build",
+        &["构建选择", "构建输出"],
+        |ui, tab| match tab {
+            0 => build_selection(ui, app),
+            _ => build_outputs(ui, app),
+        },
+    );
     draw_build_drawer(ui.ctx(), panel_rect, app);
 }
 
@@ -182,7 +184,7 @@ fn build_selection(ui: &mut egui::Ui, app: &mut AdminApp) {
     card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(RichText::new("构建选择").strong().size(16.0));
-            hint(ui, "构建组用于筛选，勾选决定本次实际执行节点");
+            hint(ui, "仅构建当前组中勾选的节点");
         });
         ui.add_space(6.0);
         let groups = app.build_groups();
@@ -237,14 +239,11 @@ fn build_selection(ui: &mut egui::Ui, app: &mut AdminApp) {
             if ui.button("清空选择").clicked() {
                 app.build_selection.clear();
             }
+            let count = app.selected_build_nodes().len();
             pill(
                 ui,
-                &format!("已选 {} 个", app.build_selection.len()),
-                if app.build_selection.is_empty() {
-                    WARN
-                } else {
-                    ACCENT
-                },
+                &format!("已选 {count} 个"),
+                if count == 0 { WARN } else { ACCENT },
             );
         });
 

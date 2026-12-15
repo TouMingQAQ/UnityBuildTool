@@ -8,34 +8,43 @@ use egui::{Color32, RichText, Stroke};
 use serde_json::Value;
 
 pub fn draw(ui: &mut egui::Ui, app: &mut AdminApp) {
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            monitor_header(ui, app);
-            ui.add_space(10.0);
+    monitor_header(ui, app);
+    ui.add_space(10.0);
 
-            if app.monitor_snapshot.is_none() {
-                card(ui, |ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(18.0);
-                        ui.spinner();
-                        hint(ui, "正在采集全部项目与系统资源…");
-                        if !app.monitor_error.is_empty() {
-                            ui.label(RichText::new(&app.monitor_error).color(ERR));
-                            hint(ui, "监控每 2 秒自动重试；切换页面后重新进入也会继续采样。");
-                        }
-                        ui.add_space(18.0);
-                    });
-                });
-                return;
-            }
-
-            project_cards(ui, app);
-            ui.add_space(10.0);
-            scheduler_and_host(ui, app);
-            ui.add_space(10.0);
-            selected_project_detail(ui, app);
+    if app.monitor_snapshot.is_none() {
+        card(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(18.0);
+                ui.spinner();
+                hint(ui, "正在采集全部项目与系统资源…");
+                if !app.monitor_error.is_empty() {
+                    ui.label(RichText::new(&app.monitor_error).color(ERR));
+                    hint(ui, "监控每 2 秒自动重试；切换页面后重新进入也会继续采样。");
+                }
+                ui.add_space(18.0);
+            });
         });
+        return;
+    }
+
+    super::sections(
+        ui,
+        "monitor",
+        &[
+            "项目总览",
+            "调度与主机",
+            "资源趋势",
+            "任务状态",
+            "应用路径",
+            "构建产物",
+            "实时日志",
+        ],
+        |ui, tab| match tab {
+            0 => project_cards(ui, app),
+            1 => scheduler_and_host(ui, app),
+            _ => selected_project_detail(ui, app, tab),
+        },
+    );
 }
 
 fn monitor_header(ui: &mut egui::Ui, app: &mut AdminApp) {
@@ -100,10 +109,7 @@ fn project_cards(ui: &mut egui::Ui, app: &mut AdminApp) {
     ui.horizontal(|ui| {
         ui.label(RichText::new("全部项目").strong().size(16.0));
         pill(ui, &format!("{} 个项目", projects.len()), ACCENT_ALT);
-        hint(
-            ui,
-            "点击卡片切换下方详情；构建由全局 FIFO 队列跨项目串行调度",
-        );
+        hint(ui, "点击卡片查看资源趋势，详情页可切换监控项目");
     });
     ui.add_space(7.0);
 
@@ -135,6 +141,8 @@ fn project_cards(ui: &mut egui::Ui, app: &mut AdminApp) {
     }
     if let Some(id) = switch_to {
         app.select_monitor_project(&id);
+        super::select_section(ui, "monitor", 2);
+        ui.ctx().request_repaint();
     } else if ensure_selected && !selected_id.is_empty() && app.monitor_selected != selected_id {
         app.select_monitor_project(&selected_id);
     }
@@ -396,7 +404,43 @@ fn scheduler_and_host(ui: &mut egui::Ui, app: &AdminApp) {
     });
 }
 
-fn selected_project_detail(ui: &mut egui::Ui, app: &mut AdminApp) {
+fn selected_project_detail(ui: &mut egui::Ui, app: &mut AdminApp, tab: usize) {
+    let mut selected = app.monitor_selected.clone();
+    if let Some(projects) = app
+        .monitor_snapshot
+        .as_ref()
+        .and_then(|s| s["projects"].as_array())
+    {
+        if selected_monitor_project(app).is_none() {
+            selected = projects
+                .first()
+                .and_then(|p| p["id"].as_str())
+                .unwrap_or_default()
+                .to_owned();
+        }
+        egui::ComboBox::from_id_salt("monitor-project")
+            .selected_text(
+                projects
+                    .iter()
+                    .find(|p| p["id"] == selected)
+                    .and_then(|p| p["name"].as_str())
+                    .unwrap_or("选择监控项目"),
+            )
+            .width(240.0)
+            .show_ui(ui, |ui| {
+                for p in projects {
+                    let id = p["id"].as_str().unwrap_or_default();
+                    ui.selectable_value(
+                        &mut selected,
+                        id.to_owned(),
+                        p["name"].as_str().unwrap_or(id),
+                    );
+                }
+            });
+    }
+    if !selected.is_empty() && selected != app.monitor_selected {
+        app.select_monitor_project(&selected);
+    }
     let Some(project) = selected_monitor_project(app).cloned() else {
         card(ui, |ui| hint(ui, "请选择一个项目查看监控详情。"));
         return;
@@ -432,15 +476,13 @@ fn selected_project_detail(ui: &mut egui::Ui, app: &mut AdminApp) {
     });
     ui.add_space(5.0);
 
-    trend_card(ui, app, &id);
-    ui.add_space(10.0);
-    task_card(ui, &project);
-    ui.add_space(10.0);
-    application_paths_card(ui, app);
-    ui.add_space(10.0);
-    artifacts_card(ui, app);
-    ui.add_space(10.0);
-    logs_card(ui, app, &project);
+    match tab {
+        2 => trend_card(ui, app, &id),
+        3 => task_card(ui, &project),
+        4 => application_paths_card(ui, app),
+        5 => artifacts_card(ui, app),
+        _ => logs_card(ui, app, &project),
+    }
 }
 
 fn trend_card(ui: &mut egui::Ui, app: &AdminApp, project_id: &str) {
@@ -1003,6 +1045,7 @@ fn logs_card(ui: &mut egui::Ui, app: &mut AdminApp, project: &Value) {
                 }
             });
         });
+        let mut jump = false;
         ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("monitor-log-channel")
                 .selected_text(match channel.as_str() {
@@ -1030,6 +1073,7 @@ fn logs_card(ui: &mut egui::Ui, app: &mut AdminApp, project: &Value) {
                     .desired_width(240.0),
             );
             ui.checkbox(&mut app.monitor_log_follow, "自动滚动");
+            jump = super::log_bottom_button(ui);
             pill(ui, &format!("{} 条", filtered.len()), ACCENT);
         });
         egui::Frame::new()
@@ -1041,6 +1085,7 @@ fn logs_card(ui: &mut egui::Ui, app: &mut AdminApp, project: &Value) {
                 egui::ScrollArea::vertical()
                     .id_salt("monitor-logs-scroll")
                     .stick_to_bottom(app.monitor_log_follow)
+                    .animated(!jump)
                     .max_height(260.0)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -1081,6 +1126,9 @@ fn logs_card(ui: &mut egui::Ui, app: &mut AdminApp, project: &Value) {
                                     .wrap_mode(egui::TextWrapMode::Extend),
                                 );
                             });
+                        }
+                        if jump {
+                            super::scroll_log_to_bottom(ui);
                         }
                     });
             });

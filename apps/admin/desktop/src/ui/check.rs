@@ -9,24 +9,28 @@ use egui::RichText;
 use serde_json::Value;
 
 pub fn draw(ui: &mut egui::Ui, app: &mut AdminApp) {
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    section_title(ui, "环境检测", "切换目标平台做真实编译检查，不执行完整打包");
-                    hint(ui, "结果和日志保存在检测工程 .buildtool/check-results");
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let state = app.check_job["state"].as_str().unwrap_or("idle");
-                    pill(ui, status_label(state), status_color(state));
-                });
-            });
-            ui.add_space(10.0);
-            check_config(ui, app);
-            ui.add_space(10.0);
-            check_results(ui, app);
-            ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            section_title(ui, "环境检测", "切换目标平台做真实编译检查，不执行完整打包");
+            hint(ui, "结果和日志保存在检测工程 .buildtool/check-results");
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let state = app.check_job["state"].as_str().unwrap_or("idle");
+            pill(ui, status_label(state), status_color(state));
+        });
+    });
+    ui.add_space(10.0);
+    super::sections(
+        ui,
+        "check",
+        &["检测配置", "检测结果", "检测日志"],
+        |ui, tab| {
+            if tab == 0 {
+                return check_config(ui, app);
+            }
+            if tab == 1 {
+                return check_results(ui, app);
+            }
             let ctx = ui.ctx().clone();
             card(ui, |ui| {
                 draw_log_panel(
@@ -38,7 +42,8 @@ pub fn draw(ui: &mut egui::Ui, app: &mut AdminApp) {
                     300.0,
                 );
             });
-        });
+        },
+    );
 }
 
 fn check_config(ui: &mut egui::Ui, app: &mut AdminApp) {

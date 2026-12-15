@@ -252,6 +252,13 @@ function parseCmd(s) {
 /**
  * 需求 1：支持单独指定构建目标文件夹，可多 Profile 公用缓存目录
  */
+function cachePlatform(target) {
+  const id = Number(target ?? 19);
+  if (id === 0) return 'Default';
+  if (id === 9) return 'IOS';
+  return TARGETS[id] || `BuildTarget ${id}`;
+}
+
 function makeOutputs(profile, outBase, customBuildDir, androidBuildKind) {
   let dir;
   if (customBuildDir && String(customBuildDir).trim()) {
@@ -267,7 +274,7 @@ function makeOutputs(profile, outBase, customBuildDir, androidBuildKind) {
       }
     }
   } else {
-    dir = path.join(outBase, profile.name);
+    dir = path.join(outBase, cachePlatform(profile.target), safeName(profile.name));
   }
   const prod = safeName(profile.productName || profile.name);
   let output = '';
@@ -563,6 +570,16 @@ function scanOutputs(outBase) {
   // 同时也扫描非压缩直接输出的目录（供直接运行查看）
   let directDirs = [];
   try { directDirs = fs.readdirSync(outBase); } catch { directDirs = []; }
+  // Keep legacy single-level outputs visible alongside platform/node caches.
+  const platforms = new Set([0, ...ALLOWED_TARGETS].map(cachePlatform));
+  for (const platform of [...directDirs]) {
+    if (platform === successName || !platforms.has(platform)) continue;
+    try {
+      for (const entry of fs.readdirSync(path.join(outBase, platform), { withFileTypes: true })) {
+        if (entry.isDirectory()) directDirs.push(path.join(platform, entry.name));
+      }
+    } catch { continue; }
+  }
   for (const d of directDirs) {
     if (d === successName) continue;
     const dir = path.join(outBase, d);
@@ -579,7 +596,7 @@ function scanOutputs(outBase) {
       const isExe = f.toLowerCase().endsWith('.exe');
       const isIOS = (info.target || '').toLowerCase().includes('ios');
       items.push({
-        name: info.profile || d,
+        name: info.profile || path.basename(d),
         targetName: info.target || (isApk ? 'Android' : isIOS ? 'iOS' : isExe ? 'Windows' : ''),
         file, dir, time: fst.mtimeMs,
         version: info.version || null,
@@ -764,6 +781,7 @@ function finalizeArtifact(profile, ctx, durationMs) {
 
 function composeBatchmode(eng, ctx) {
   const args = ['-batchmode'];
+  if (Number(ctx.profile.target) === 13) args.push('-buildTarget', 'Android');
   if (eng.nographics !== false) args.push('-nographics');
   args.push('-quit', '-projectPath', ctx.projectAbs,
     '-executeMethod', 'TBuildTool.Editor.BuildCommand.Build',

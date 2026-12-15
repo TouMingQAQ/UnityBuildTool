@@ -207,7 +207,12 @@ impl Context {
         p["androidBuildKind"] = json!(kind);
         let custom = text(&p, "customBuildDir").trim();
         let dir = if custom.is_empty() {
-            base.join(safe(text(&p, "name")))
+            let platform = match number(&p["target"]).unwrap_or(19) {
+                0 => "Default".to_owned(),
+                9 => "IOS".to_owned(),
+                target => super::target_name(target),
+            };
+            base.join(platform).join(safe(text(&p, "name")))
         } else if Path::new(custom).is_absolute() {
             PathBuf::from(custom)
         } else if custom
@@ -342,6 +347,10 @@ impl Context {
         }
         let exe = string(engine, "unityExe");
         let mut args = vec!["-batchmode".into()];
+        // Compile editor scripts for Android before executing the build method.
+        if target == 13 {
+            args.extend(["-buildTarget".into(), "Android".into()]);
+        }
         if engine["nographics"] != false {
             args.push("-nographics".into())
         }
@@ -1192,19 +1201,17 @@ impl super::Backend {
                 return Err("Unity 生成的工程/应用目录为空".into());
             }
         }
-        let now = Local::now();
-        let final_dir = c.base.join(&c.success).join(format!(
-            "{}-{}",
-            safe(text(&c.profile, "name")),
-            now.format("%Y%m%d_%H%M%S_%3f")
-        ));
-        fs::create_dir_all(&final_dir).map_err(|e| e.to_string())?;
         let mut resolved = c.profile.clone();
         resolved["productName"] = result["productName"].clone();
         resolved["bundleVersion"] = result["version"].clone();
         // 无 Build Profile（旧版 Unity）时目标未知，用插件回报的实际目标回填。
         let profile_target = number(&c.profile["target"]).unwrap_or(0);
         let result_target = number(&result["target"]).unwrap_or(0);
+        if profile_target > 0 && result_target > 0 && profile_target != result_target {
+            return Err(format!(
+                "构建平台不一致，任务目标 {profile_target}，Unity 返回 {result_target}，已停止归档"
+            ));
+        }
         let target = if profile_target > 0 {
             profile_target
         } else if result_target > 0 {
@@ -1220,6 +1227,27 @@ impl super::Backend {
         let name = archive_name(&resolved, c.no, false);
         let kind = text(&c.profile, "androidBuildKind");
         let android_file = target == 13 && matches!(kind, "apk" | "aab");
+        if android_file
+            && (!output.is_file()
+                || !output
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case(kind)))
+        {
+            return Err(format!(
+                "Android 任务预期 .{kind}，实际产物为 {}，已停止归档",
+                output.display()
+            ));
+        }
+        if target == 13 && !android_file && !output.is_dir() {
+            return Err("Android 导出工程应为目录，已停止归档".into());
+        }
+        let now = Local::now();
+        let final_dir = c.base.join(&c.success).join(format!(
+            "{}-{}",
+            safe(text(&c.profile, "name")),
+            now.format("%Y%m%d_%H%M%S_%3f")
+        ));
+        fs::create_dir_all(&final_dir).map_err(|e| e.to_string())?;
         let mut info=format!("Profile: {}\nTarget: {}\nProduct: {}\nVersion: {}\nBuildNumber: {}\nDEV: {}\nDate: {}\nDuration: {}s\nSourceDir: {}\n",text(&resolved,"name"),resolved_target_name,text(&result,"productName"),text(&result,"version"),c.no,c.profile["dev"]==true,now.format("%Y-%m-%d %H:%M:%S"),duration.as_secs(),c.dir.display());
         if !matches!(target, 5 | 19) {
             fs::write(c.dir.join("build-info.txt"), &info).map_err(|e| e.to_string())?;
@@ -1318,6 +1346,36 @@ impl super::Backend {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn cache_paths_use_platform_only_for_default_directories() {
+        let root = tempdir().unwrap();
+        let backend =
+            super::super::Backend::new(root.path().join("config.json"), root.path().into());
+        let body = json!({"projectPath":root.path(), "_configSnapshot":{}});
+        let base = root.path().join("Builds");
+        for (target, platform) in [
+            (9, "IOS"),
+            (13, "Android"),
+            (0, "Default"),
+            (19, "Windows (x64)"),
+        ] {
+            let profile = json!({"name":"Node", "target":target, "customBuildDir":"  "});
+            let ctx = Context::new(&backend, &body, &profile, 1);
+            let expected = base.join(platform).join("Node");
+            assert_eq!(ctx.output, expected);
+            assert_eq!(ctx.log, expected.join("build.log"));
+        }
+        let absolute = root.path().join("separate");
+        for (custom, expected) in [
+            ("Shared", base.join("Shared")),
+            ("Builds/Shared", base.join("Shared")),
+            (absolute.to_str().unwrap(), absolute.clone()),
+        ] {
+            let profile = json!({"name":"Node", "target":9, "customBuildDir":custom});
+            assert_eq!(Context::new(&backend, &body, &profile, 1).dir, expected);
+        }
+    }
 
     #[test]
     fn outputs_list_archives_only_and_keep_same_profile_builds_separate() {
@@ -1519,6 +1577,10 @@ mod tests {
             assert!(ctx.profile["productName"].is_null());
             let (_, args, _) = ctx.command(&json!({"unityExe":"Unity.exe"})).unwrap();
             let flag = args.iter().position(|a| a == "-outputDirectory").unwrap();
+            assert_eq!(
+                args.windows(2).any(|a| a == ["-buildTarget", "Android"]),
+                target == 13
+            );
             assert_eq!(args[flag + 1], ctx.dir.to_string_lossy());
             assert!(!args.iter().any(|a| a == "-outputPath"));
         }
@@ -1552,6 +1614,36 @@ mod tests {
         ] {
             let index = args.iter().position(|arg| arg == flag).unwrap();
             assert_eq!(args[index + 1], value);
+        }
+    }
+
+    #[test]
+    fn android_rejects_wrong_platform_and_legacy_exe_before_archiving() {
+        let root = tempdir().unwrap();
+        let backend =
+            super::super::Backend::new(root.path().join("config.json"), root.path().into());
+        let ctx = Context::new(
+            &backend,
+            &json!({"projectPath":root.path()}),
+            &json!({"name":"Mobile", "target":13,"androidBuildKind":"apk"}),
+            1,
+        );
+        fs::create_dir_all(&ctx.dir).unwrap();
+        for (name, target, reason) in [("Game.apk", 19, "平台不一致"), ("Game.exe", 0, "预期 .apk")]
+        {
+            let path = ctx.dir.join(name);
+            fs::write(&path, b"player").unwrap();
+            fs::write(
+                ctx.dir.join("build-result.json"),
+                json!({"outputPath":path,"productName":"Game","version":"1","target":target})
+                    .to_string(),
+            )
+            .unwrap();
+            assert!(backend
+                .archive_build(&ctx, Duration::ZERO, 0)
+                .unwrap_err()
+                .contains(reason));
+            assert!(!ctx.base.join(&ctx.success).exists());
         }
     }
 
