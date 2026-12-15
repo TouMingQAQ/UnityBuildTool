@@ -144,6 +144,27 @@ pub(super) fn read(text: &str, global: &str) -> Value {
     result
 }
 
+fn replace_scalar(raw: &str, value: &str) -> String {
+    let old = raw.trim();
+    let encoded = if old.starts_with('\'') {
+        format!("'{}'", value.replace('\'', "''"))
+    } else if !old.starts_with('"')
+        && value.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-+".contains(&c))
+        && scalar(value).as_deref() == Some(value)
+    {
+        value.to_owned()
+    } else {
+        serde_json::to_string(value).unwrap()
+    };
+    if old.is_empty() {
+        return format!(" {encoded}");
+    }
+    raw.replacen(old, &encoded, 1)
+}
+
 fn update(text: &str, input: &Value) -> Result<String, Fault> {
     let fields = values(text);
     let versions_only = input["versionsOnly"] == true;
@@ -194,32 +215,29 @@ fn update(text: &str, input: &Value) -> Result<String, Fault> {
             let value = if key == CODE {
                 input["versionCode"].to_string()
             } else {
-                input[&key].to_string()
+                input[&key].as_str().unwrap().to_owned()
             };
-            if versions_only
-                && (if key == CODE {
-                    value == old
-                } else {
-                    input[&key] == old
-                })
-            {
+            if versions_only && value == old {
                 output.push_str(line);
                 continue;
             }
+            let rewrite = |setting: &str| {
+                let colon = setting.find(':').unwrap() + 1;
+                let encoded = if key == "bundleVersion" || key == CODE {
+                    replace_scalar(&setting[colon..], &value)
+                } else {
+                    format!(" {}", serde_json::to_string(&value).unwrap())
+                };
+                format!("{}{encoded}", &setting[..colon])
+            };
             if nested {
                 let start = body.find("- line:").unwrap();
-                let raw = body[start + 7..].trim();
+                let raw = &body[start + 7..];
                 let inner = scalar(raw).unwrap();
-                let colon = inner.find(&format!("{key}:")).unwrap() + key.len() + 1;
-                let new_inner = format!("{} {value}", &inner[..colon]);
-                output.push_str(&format!(
-                    "{}- line: {}",
-                    &body[..start],
-                    serde_json::to_string(&new_inner).unwrap()
-                ));
+                output.push_str(&body[..start + 7]);
+                output.push_str(&replace_scalar(raw, &rewrite(&inner)));
             } else {
-                let colon = body.find(':').unwrap();
-                output.push_str(&format!("{} {value}", &body[..=colon]));
+                output.push_str(&rewrite(body));
             }
         } else {
             output.push_str(body);
@@ -386,6 +404,22 @@ mod tests {
             .unwrap();
         let child = backend.project_runtime("default").unwrap();
         (t, child)
+    }
+
+    #[test]
+    fn version_edit_preserves_unity_yaml_quotes() {
+        for source in [
+            "    - line: '|   bundleVersion: 1.0.24'\r\n",
+            "    - line: \"|   bundleVersion: 1.0.24\"\n",
+            "  bundleVersion: 1.0.24\n",
+            "  bundleVersion: '1.0.24'\n",
+        ] {
+            let body = json!({"versionsOnly":true,"bundleVersion":"1.0.28"});
+            assert_eq!(
+                update(source, &body).unwrap(),
+                source.replace("1.0.24", "1.0.28")
+            );
+        }
     }
 
     #[test]

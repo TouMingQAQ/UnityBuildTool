@@ -678,6 +678,53 @@ fn collect(
     }
     Ok(())
 }
+fn copy_windows_build(
+    backend: &super::Backend,
+    src: &Path,
+    dst: &Path,
+    player: &Path,
+    target: i64,
+) -> Result<PathBuf, String> {
+    let mut files = Vec::new();
+    collect(src, src, target, &mut files)?;
+    let (_, relative) = files
+        .iter()
+        .find(|(path, _)| path == player)
+        .ok_or_else(|| format!("Windows 主程序未包含在归档中: {}", player.display()))?;
+    let archived_player = dst.join(relative);
+    fs::create_dir(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+    let result = (|| {
+        for (path, relative) in files {
+            if backend.cancelled() {
+                return Err("cancelled".into());
+            }
+            let dest = dst.join(relative);
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            }
+            let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+            if meta.is_symlink() {
+                let link = fs::read_link(&path).map_err(|e| e.to_string())?;
+                #[cfg(windows)]
+                let copied = if path.is_dir() {
+                    std::os::windows::fs::symlink_dir(link, &dest)
+                } else {
+                    std::os::windows::fs::symlink_file(link, &dest)
+                };
+                #[cfg(unix)]
+                let copied = std::os::unix::fs::symlink(link, &dest);
+                copied.map_err(|e| format!("{}: {e}", dest.display()))?;
+            } else {
+                fs::copy(&path, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+            }
+        }
+        Ok(archived_player)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(dst);
+    }
+    result
+}
 fn write_zip(backend: &super::Backend, src: &Path, dst: &Path, target: i64) -> Result<u64, String> {
     let mut files = Vec::new();
     collect(src, src, target, &mut files)?;
@@ -1288,6 +1335,9 @@ impl super::Backend {
             };
             write_zip(self, src, &dst, target)?;
             dst
+        } else if matches!(target, 5 | 19) {
+            self.build_line(index, "[归档] 正在复制 Windows 构建文件…\n");
+            copy_windows_build(self, &c.dir, &final_dir.join(&name), &output, target)?
         } else {
             output.clone()
         };
@@ -1722,6 +1772,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn windows_without_zip_copies_filtered_build_to_named_folder() {
+        for target in [5, 19] {
+            let root = tempdir().unwrap();
+            let backend =
+                super::super::Backend::new(root.path().join("config.json"), root.path().into());
+            let body = json!({"projectPath":root.path(), "profiles":[{
+                "name":"Profile", "target":target, "autoZip":false,
+                "nameTemplate":"{Product}-{Version}-{BuildNumber}"
+            }]});
+            let ctx = Context::new(&backend, &body, &body["profiles"][0], 7);
+            fs::create_dir_all(ctx.dir.join("Game_Data")).unwrap();
+            let player = ctx.dir.join("Game.exe");
+            fs::write(&player, b"game").unwrap();
+            fs::write(ctx.dir.join("Game_Data/data"), b"data").unwrap();
+            fs::write(ctx.dir.join("old.log"), b"log").unwrap();
+            fs::write(
+                ctx.dir.join("build-result.json"),
+                json!({"outputPath":player,"productName":"Game","version":"2.0"}).to_string(),
+            )
+            .unwrap();
+            let out = backend.archive_build(&ctx, Duration::ZERO, 0).unwrap();
+            let dir = Path::new(out["dir"].as_str().unwrap());
+            let dst = dir.join("Game-2.0-7");
+            assert_eq!(out["file"], json!(dst.join("Game.exe")));
+            assert_eq!(fs::read(dst.join("Game.exe")).unwrap(), b"game");
+            assert_eq!(fs::read(dst.join("Game_Data/data")).unwrap(), b"data");
+            assert_eq!(fs::read_dir(&dst).unwrap().count(), 2);
+            assert!(dir.join("build-info.txt").is_file());
+            assert!(!dir.join("Game-2.0-7.zip").exists());
+            assert!(player.is_file());
+        }
+    }
     #[test]
     fn windows_archive_writes_info_beside_zip() {
         for target in [5, 19] {
