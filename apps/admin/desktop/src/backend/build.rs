@@ -205,6 +205,9 @@ impl Context {
         }
         let kind = text(&p, "androidBuildKind").to_ascii_lowercase();
         p["androidBuildKind"] = json!(kind);
+        if number(&p["target"]) == Some(13) {
+            p["autoZip"] = json!(false);
+        }
         let custom = text(&p, "customBuildDir").trim();
         let dir = if custom.is_empty() {
             let platform = match number(&p["target"]).unwrap_or(19) {
@@ -474,7 +477,17 @@ fn archive_name(p: &Value, no: i64, preview: bool) -> String {
     while t.contains("--") {
         t = t.replace("--", "-")
     }
-    safe(t.trim_matches(&['_', '-'][..]))
+    let name = safe(t.trim_matches(&['_', '-'][..]));
+    let kind = text(p, "androidBuildKind");
+    if number(&p["target"]) == Some(13) && matches!(kind, "apk" | "aab") {
+        let base = name.trim_end_matches('.');
+        let base = base
+            .rsplit_once('.')
+            .filter(|(_, ext)| ext.eq_ignore_ascii_case("apk") || ext.eq_ignore_ascii_case("aab"))
+            .map_or(base, |(stem, _)| stem);
+        return format!("{base}.{kind}");
+    }
+    name
 }
 
 #[derive(Default)]
@@ -759,6 +772,7 @@ fn output_record(dir: &Path, info: &Value, fallback_time: i64) -> Value {
     let kind = match ext.as_str() {
         "apk" | "aab" => "apk",
         "exe" => "exe",
+        _ if ext != "zip" && text(info, "target").eq_ignore_ascii_case("Android") => "asproj",
         _ if text(info, "target").to_lowercase().contains("ios") => "ios",
         _ => "zip",
     };
@@ -1253,13 +1267,20 @@ impl super::Backend {
             fs::write(c.dir.join("build-info.txt"), &info).map_err(|e| e.to_string())?;
         }
         let file = if android_file {
-            let dst = final_dir.join(output.file_name().ok_or("产物没有文件名")?);
-            fs::copy(&output, &dst).map_err(|e| e.to_string())?;
+            let dst = final_dir.join(&name);
+            match fs::rename(&output, &dst) {
+                Ok(()) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+                    fs::copy(&output, &dst).map_err(|e| e.to_string())?;
+                    fs::remove_file(&output).map_err(|e| e.to_string())?;
+                }
+                Err(e) => return Err(e.to_string()),
+            }
             dst
-        } else if c.profile["autoZip"] != false {
+        } else if target != 13 && c.profile["autoZip"] != false {
             self.build_line(index, "[归档] 正在生成 ZIP…\n");
             let dst = final_dir.join(format!("{name}.zip"));
-            let src = if target == 9 || (target == 13 && !android_file) {
+            let src = if target == 9 {
                 fs::write(output.join("build-info.txt"), &info).map_err(|e| e.to_string())?;
                 &output
             } else {
@@ -1283,6 +1304,8 @@ impl super::Backend {
         out["targetName"] = json!(resolved_target_name);
         out["kind"] = json!(if android_file {
             "apk"
+        } else if target == 13 {
+            "asproj"
         } else if target == 9 {
             "ios"
         } else if c.profile["autoZip"] == false && target != 4 {
@@ -1648,31 +1671,55 @@ mod tests {
     }
 
     #[test]
-    fn archive_preserves_unity_apk_name() {
+    fn active_android_project_ignores_auto_zip() {
         let root = tempdir().unwrap();
         let backend =
             super::super::Backend::new(root.path().join("config.json"), root.path().into());
-        let body = json!({"projectPath":root.path(), "profiles":[{"name":"Profile", "target":13, "androidBuildKind":"apk"}]});
-        let ctx = Context::new(&backend, &body, &body["profiles"][0], 1);
-        fs::create_dir_all(&ctx.dir).unwrap();
-        let player = ctx.dir.join("ActualProduct.apk");
-        fs::write(&player, b"apk").unwrap();
-        fs::write(
-            ctx.dir.join("build-result.json"),
-            json!({"outputPath":player,"productName":"ActualProduct","version":"2.0"}).to_string(),
-        )
-        .unwrap();
+        let body = json!({"projectPath":root.path()});
+        let profile = json!({"name":"Default", "target":0, "autoZip":true, "androidBuildKind":"gradleProject"});
+        let ctx = Context::new(&backend, &body, &profile, 1);
+        let project = ctx.dir.join("Game");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("build.gradle"), b"// project").unwrap();
+        fs::write(ctx.dir.join("build-result.json"), json!({"outputPath":project,"target":13,"targetName":"Android","productName":"Game","version":"1"}).to_string()).unwrap();
         let out = backend.archive_build(&ctx, Duration::ZERO, 0).unwrap();
-        assert_eq!(
-            Path::new(out["file"].as_str().unwrap())
-                .file_name()
-                .unwrap(),
-            "ActualProduct.apk"
-        );
-        let info =
-            fs::read_to_string(Path::new(out["dir"].as_str().unwrap()).join("build-info.txt"))
-                .unwrap();
-        assert!(info.contains("Product: ActualProduct\nVersion: 2.0"));
+        assert_eq!(out["kind"], "asproj");
+        assert_eq!(Path::new(out["file"].as_str().unwrap()), project);
+    }
+
+    #[test]
+    fn archive_renames_android_packages() {
+        for kind in ["apk", "aab"] {
+            let root = tempdir().unwrap();
+            let backend =
+                super::super::Backend::new(root.path().join("config.json"), root.path().into());
+            let body = json!({"projectPath":root.path(), "profiles":[{"name":"Profile", "target":13, "autoZip":true, "androidBuildKind":kind, "nameTemplate":"{Product}-{Version}-{BuildNumber}"}]});
+            let ctx = Context::new(&backend, &body, &body["profiles"][0], 1);
+            fs::create_dir_all(&ctx.dir).unwrap();
+            assert_eq!(ctx.profile["autoZip"], false);
+            let player = ctx.dir.join(format!("ActualProduct.{kind}"));
+            fs::write(&player, b"apk").unwrap();
+            fs::write(
+                ctx.dir.join("build-result.json"),
+                json!({"outputPath":player,"productName":"ActualProduct","version":"2.0"})
+                    .to_string(),
+            )
+            .unwrap();
+            let out = backend.archive_build(&ctx, Duration::ZERO, 0).unwrap();
+            assert_eq!(
+                Path::new(out["file"].as_str().unwrap())
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy(),
+                format!("ActualProduct-2.0-1.{kind}")
+            );
+            assert!(!player.exists());
+            assert_eq!(fs::read(out["file"].as_str().unwrap()).unwrap(), b"apk");
+            let info =
+                fs::read_to_string(Path::new(out["dir"].as_str().unwrap()).join("build-info.txt"))
+                    .unwrap();
+            assert!(info.contains("Product: ActualProduct\nVersion: 2.0"));
+        }
     }
 
     #[test]

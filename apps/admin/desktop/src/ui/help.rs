@@ -30,7 +30,7 @@ pub fn draw(ui: &mut egui::Ui, app: &AdminApp) {
             "构建",
             "Profile 与节点",
             "检测与版本",
-            "设置",
+            "设置与路径配置",
             "托盘",
             "文件与升级",
             "故障排查",
@@ -60,12 +60,12 @@ fn quick_start(ui: &mut egui::Ui, app: &AdminApp) {
         guide(
             ui,
             "2",
-            "在“设置 → Unity 引擎”填写 Unity.exe，或点击“自动探测”选择已安装版本。",
+            "在“路径配置 → Unity 引擎”填写 Unity.exe，或点击“自动探测”选择已安装版本。",
         );
         guide(
             ui,
             "3",
-            "进入“Profile 与节点”，填写 Unity 工程路径，点击“扫描 Profile”。",
+            "进入“路径配置 → 工程与 Profile”，填写工程路径，点击“扫描 Profile”，再查看 Profile 列表。",
         );
         guide(
             ui,
@@ -155,12 +155,12 @@ fn profiles_and_nodes_guide(ui: &mut egui::Ui) {
     section(
         ui,
         "Profile 与节点",
-        "扫描 Build Profile、配置节点与 Player Settings",
+        "扫描 Build Profile、配置打包节点",
         |ui| {
             item(
                 ui,
                 "扫描",
-                "Unity 6 Build Profile 从 Assets/Settings/Build Profiles 扫描；可在设置页增加附加 Profile 目录，目录会递归查找 .asset。",
+                "Unity 6 默认扫描 Assets/Settings/Build Profiles。可在“路径配置 → 工程与 Profile”添加扫描目录，递归查找 .asset。",
             );
             item(
                 ui,
@@ -177,16 +177,7 @@ fn profiles_and_nodes_guide(ui: &mut egui::Ui) {
                 "节点配置",
                 "支持自定义构建目录、成品命名模板、自动压缩、DEV 包、Addressables、Android APK/AAB/Android Studio 工程、Keystore 与构建前 VCS 分组。",
             );
-            item(
-                ui,
-                "Player Settings",
-                "节点编辑器可读取并写入 Product Name、Company Name、Version。修改基于 SHA-256 revision；外部修改后保存会提示冲突，避免覆盖。任务运行期间拒绝写入。",
-            );
-            item(
-                ui,
-                "原子保存",
-                "写入先落临时文件再替换原文件，尽量保留无关 YAML 字段；仍建议使用版本控制并审阅配置变化。",
-            );
+            item(ui, "Profile 版本", "在 Profile 列表切换选项卡，修改版本号后点击保存版本。Android 还可修改 Version Code。星号表示有未保存的更改，重新读取会放弃当前更改。");
             item(
                 ui,
                 "密码",
@@ -220,7 +211,7 @@ fn check_and_vcs_guide(ui: &mut egui::Ui) {
             item(
                 ui,
                 "VCS 节点",
-                "每个节点独立配置路径、类型、目标分支和还原命令。探测可识别 Git / SVN、当前分支、revision、脏文件与远端状态。",
+                "在版本节点中填写仓库路径，点击“检测类型”识别 Git 或 SVN，再配置目标分支和还原命令。",
             );
             item(
                 ui,
@@ -244,7 +235,7 @@ fn check_and_vcs_guide(ui: &mut egui::Ui) {
 fn settings_guide(ui: &mut egui::Ui) {
     section(
         ui,
-        "设置",
+        "设置与路径配置",
         "项目、服务、引擎、命名、Android、代理与 AI",
         |ui| {
             item(
@@ -265,7 +256,7 @@ fn settings_guide(ui: &mut egui::Ui) {
             item(
                 ui,
                 "命名与归档",
-                "全局成品模板、输出根目录、成功归档目录和 autoZip/dev/Addressables/Android 默认值可被节点覆盖。",
+                "在“路径配置 → 构建输出”设置输出和归档目录。自定义构建目录与 Keystore 路径在各打包节点内配置。命名模板和构建默认值在设置中管理。",
             );
             item(
                 ui,
@@ -396,11 +387,6 @@ fn troubleshooting_guide(ui: &mut egui::Ui) {
                 ui,
                 "构建号未递增",
                 "自动模式要求 AndroidBundleVersionCode 可读取且工程可写；构建期间用户 Web 与配置修改会锁定。",
-            );
-            item(
-                ui,
-                "Player Settings 冲突",
-                "若 Unity 或 Git 在读取后修改了 Profile / ProjectSettings，重新读取后再编辑。revision 不匹配会拒绝覆盖。",
             );
             item(
                 ui,

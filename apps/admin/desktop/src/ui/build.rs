@@ -268,11 +268,9 @@ fn build_selection(ui: &mut egui::Ui, app: &mut AdminApp) {
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("当前构建组没有可选节点。").color(WARN));
-                        if ui.small_button("扫描 Profile").clicked() {
-                            app.start_scan();
-                        }
                         if ui.small_button("前往 Profile 与节点").clicked() {
                             app.page = crate::app::Page::Profiles;
+                            super::select_section(ui, "profiles", 1);
                         }
                     });
                 });
@@ -342,7 +340,13 @@ fn build_selection(ui: &mut egui::Ui, app: &mut AdminApp) {
             }
             ui.separator();
             cfg_checkbox(ui, app, &["stopOnError"], "失败后停止后续节点", true);
-            cfg_checkbox(ui, app, &["defaultAutoZip"], "默认自动压缩", true);
+            cfg_checkbox(
+                ui,
+                app,
+                &["defaultAutoZip"],
+                "默认自动压缩（Android 除外）",
+                true,
+            );
             cfg_checkbox(ui, app, &["defaultDevBuild"], "默认 DEV 包", false);
         });
 

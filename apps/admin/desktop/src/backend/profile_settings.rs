@@ -4,6 +4,13 @@ use sha2::{Digest, Sha256};
 use std::io::Write;
 
 const KEYS: [&str; 3] = ["productName", "companyName", "bundleVersion"];
+const CODE: &str = "AndroidBundleVersionCode";
+
+fn android_profile(text: &str) -> bool {
+    text.lines()
+        .find_map(|line| line.trim().strip_prefix("m_BuildTarget:"))
+        .is_some_and(|target| target.trim().trim_matches('"') == "13")
+}
 
 fn scalar(raw: &str) -> Option<String> {
     let raw = raw.trim();
@@ -26,11 +33,11 @@ fn field(line: &str) -> Option<(String, String, bool)> {
         let inner = scalar(raw)?;
         let inner = inner.strip_prefix("| ")?;
         let (key, value) = inner.trim_start().split_once(':')?;
-        if KEYS.contains(&key) {
+        if KEYS.contains(&key) || key == CODE {
             return Some((key.into(), scalar(value)?, true));
         }
     } else if let Some((key, value)) = trimmed.split_once(':') {
-        if KEYS.contains(&key) {
+        if KEYS.contains(&key) || key == CODE {
             return Some((key.into(), scalar(value)?, false));
         }
     }
@@ -50,7 +57,7 @@ fn initialize_override(text: &str, global: &str) -> Option<String> {
     let empty = regex::Regex::new(r"(?m)^( +)m_Settings: \[\](\r?)$").ok()?;
     if !text.contains("m_PlayerSettingsYaml:")
         || !global.contains("PlayerSettings:")
-        || values(global).len() != 3
+        || values(global).iter().filter(|(k, _, _)| k != CODE).count() != 3
         || !values(text).is_empty()
         || empty.find_iter(text).count() != 1
     {
@@ -89,13 +96,26 @@ fn initialize_override(text: &str, global: &str) -> Option<String> {
 fn describe(text: &str, global: &str, fallback: bool) -> Value {
     let fields = values(text);
     let globals = values(global);
+    let can_initialize = !fallback && initialize_override(text, global).is_some();
     let editable = KEYS
         .iter()
         .all(|key| fields.iter().filter(|(k, _, _)| k == key).count() == 1)
-        || (!fallback && initialize_override(text, global).is_some());
+        || can_initialize;
     let mut result =
         json!({"editable": editable, "revision": revision(text), "fallback": fallback});
-    if !fallback && initialize_override(text, global).is_some() {
+    let source = if can_initialize { &globals } else { &fields };
+    let unique = |key: &str| source.iter().filter(|(k, _, _)| k == key).count() == 1;
+    result["versionEditable"] = json!(unique("bundleVersion"));
+    result["initializesOverride"] = json!(can_initialize);
+    if !fallback && android_profile(text) {
+        result["versionCodeEditable"] = json!(unique(CODE));
+        result["versionCode"] = json!(fields
+            .iter()
+            .chain(&globals)
+            .find(|(k, _, _)| k == CODE)
+            .map(|(_, v, _)| v));
+    }
+    if can_initialize {
         result["revision"] = json!(revision(&format!("{text}\0{global}")));
     }
     for key in KEYS {
@@ -126,13 +146,35 @@ pub(super) fn read(text: &str, global: &str) -> Value {
 
 fn update(text: &str, input: &Value) -> Result<String, Fault> {
     let fields = values(text);
-    for key in KEYS {
+    let versions_only = input["versionsOnly"] == true;
+    let mut keys = if versions_only {
+        vec!["bundleVersion"]
+    } else {
+        KEYS.to_vec()
+    };
+    if versions_only && input.get("versionCode").is_some() {
+        if !android_profile(text) || !matches!(input["versionCode"].as_i64(), Some(1..=2100000000))
+        {
+            return Err((
+                400,
+                "仅 Android Profile 可设置 Version Code，范围为 1 至 2100000000".into(),
+            ));
+        }
+        keys.push(CODE);
+    }
+    for &key in &keys {
         if fields.iter().filter(|(k, _, _)| k == key).count() != 1 {
             return Err((400, "文件中缺少完整且唯一的 Player Settings 字段，无法安全修改；请先在 Unity 的 Build Profile 中启用 Player Settings 覆盖".into()));
+        }
+        if key == CODE {
+            continue;
         }
         let value = input[key]
             .as_str()
             .ok_or((400, format!("缺少字段 {key}")))?;
+        if versions_only && value.trim().is_empty() {
+            return Err((400, "版本号不能为空".into()));
+        }
         if value.len() > 1024 || value.chars().any(char::is_control) {
             return Err((400, format!("{key} 不能包含控制字符且不能超过 1024 字节")));
         }
@@ -147,8 +189,23 @@ fn update(text: &str, input: &Value) -> Result<String, Fault> {
             ""
         };
         let body = line.trim_end_matches(['\r', '\n']);
-        if let Some((key, _, nested)) = field(body) {
-            let value = serde_json::to_string(input[&key].as_str().unwrap()).unwrap();
+        if let Some((key, old, nested)) = field(body).filter(|(k, _, _)| keys.contains(&k.as_str()))
+        {
+            let value = if key == CODE {
+                input["versionCode"].to_string()
+            } else {
+                input[&key].to_string()
+            };
+            if versions_only
+                && (if key == CODE {
+                    value == old
+                } else {
+                    input[&key] == old
+                })
+            {
+                output.push_str(line);
+                continue;
+            }
             if nested {
                 let start = body.find("- line:").unwrap();
                 let raw = body[start + 7..].trim();
@@ -329,6 +386,60 @@ mod tests {
             .unwrap();
         let child = backend.project_runtime("default").unwrap();
         (t, child)
+    }
+
+    #[test]
+    fn version_tab_updates_only_selected_android_fields_and_checks_revision() {
+        let (root, backend) = setup();
+        let path = "Assets/Settings/Build Profiles/Mobile.asset";
+        let file = root.path().join("game").join(path);
+        let mobile = PROFILE.replace("m_BuildTarget: 19", "m_BuildTarget: 13");
+        fs::write(&file, &mobile).unwrap();
+        let info = backend
+            .profile_settings_read(&json!({"assetPath":path}))
+            .unwrap();
+        assert_eq!(info["versionCode"], "8");
+        let request = json!({"assetPath":path,"revision":info["revision"],"versionsOnly":true,"bundleVersion":"0.9.4_Beta","versionCode":123,"productName":"ignore"});
+        let result = backend.profile_settings_write(&request).unwrap();
+        assert_eq!(result["versionCode"], "123");
+        assert_eq!(result["bundleVersion"], "0.9.4_Beta");
+        let changed = fs::read_to_string(file).unwrap();
+        assert!(changed.contains("AndroidBundleVersionCode: 123"));
+        for (before, after) in mobile.lines().zip(changed.lines()) {
+            if !before.contains("bundleVersion:") && !before.contains(CODE) {
+                assert_eq!(before, after);
+            }
+        }
+        assert_eq!(backend.profile_settings_write(&request).unwrap_err().0, 409);
+        assert_eq!(
+            fs::read_to_string(
+                root.path()
+                    .join("game/ProjectSettings/ProjectSettings.asset")
+            )
+            .unwrap(),
+            GLOBAL
+        );
+    }
+
+    #[test]
+    fn version_tab_limits_code_to_android_and_valid_integers() {
+        let mut body = json!({"versionsOnly":true,"bundleVersion":"1.2.0"});
+        let changed = update(PROFILE, &body).unwrap();
+        assert!(changed.contains("- line: '|   AndroidBundleVersionCode: 8'"));
+        assert_eq!(describe(PROFILE, GLOBAL, false)["versionCode"], Value::Null);
+        body["versionCode"] = json!(13);
+        assert!(update(PROFILE, &body).is_err());
+        let mobile = PROFILE.replace("m_BuildTarget: 19", "m_BuildTarget: 13");
+        for invalid in [
+            json!(0),
+            json!(-1),
+            json!(2100000001i64),
+            json!(1.5),
+            json!("abc"),
+        ] {
+            body["versionCode"] = invalid;
+            assert!(update(&mobile, &body).is_err());
+        }
     }
 
     #[test]

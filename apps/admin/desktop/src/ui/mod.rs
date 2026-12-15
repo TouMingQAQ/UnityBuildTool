@@ -10,6 +10,7 @@ pub mod build;
 pub mod check;
 pub mod help;
 pub mod monitor;
+pub mod paths;
 pub mod profiles;
 pub mod settings;
 pub mod vcs;
@@ -315,25 +316,29 @@ pub fn draw_shell(app: &mut AdminApp, root: &mut egui::Ui) {
         )
         .show(root, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
-            for page in Page::ALL {
-                if nav_item(ui, page, app.page == page).clicked() {
-                    app.page = page;
-                }
-            }
-            ui.add_space(10.0);
-            ui.separator();
-            ui.add_space(8.0);
-            let count = app.selected_build_nodes().len();
-            ui.label(RichText::new("当前构建选择").small().color(MUTED));
-            ui.label(
-                RichText::new(format!("{count} 个节点"))
-                    .strong()
-                    .color(if count == 0 { WARN } else { ACCENT }),
-            );
-            if app.busy() {
-                ui.add_space(8.0);
-                ui.label(RichText::new(task_label(app)).color(WARN).small());
-            }
+            egui::ScrollArea::vertical()
+                .max_height((ui.available_height() - 50.0).max(40.0))
+                .show(ui, |ui| {
+                    for page in Page::ALL {
+                        if nav_item(ui, page, app.page == page).clicked() {
+                            app.page = page;
+                        }
+                    }
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+                    let count = app.selected_build_nodes().len();
+                    ui.label(RichText::new("当前构建选择").small().color(MUTED));
+                    ui.label(
+                        RichText::new(format!("{count} 个节点"))
+                            .strong()
+                            .color(if count == 0 { WARN } else { ACCENT }),
+                    );
+                    if app.busy() {
+                        ui.add_space(8.0);
+                        ui.label(RichText::new(task_label(app)).color(WARN).small());
+                    }
+                });
             ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                 if nav_quit_button(ui).clicked() {
                     app.quit(ui.ctx());
@@ -380,6 +385,7 @@ pub fn draw_shell(app: &mut AdminApp, root: &mut egui::Ui) {
                 Page::Profiles => profiles::draw(ui, app),
                 Page::Check => check::draw(ui, app),
                 Page::Vcs => vcs::draw(ui, app),
+                Page::Paths => paths::draw(ui, app),
                 Page::Settings => settings::draw(ui, app),
                 Page::Help => help::draw(ui, app),
             }
@@ -509,6 +515,20 @@ fn paint_nav_icon(painter: &egui::Painter, page: Page, center: egui::Pos2, color
                 vec![p(4.8, 7.9), p(8.2, 7.9), p(9.7, 6.7)],
                 stroke,
             ));
+        }
+        Page::Paths => {
+            painter.add(egui::Shape::closed_line(
+                vec![
+                    p(1.5, 3.0),
+                    p(6.0, 3.0),
+                    p(8.0, 5.0),
+                    p(14.5, 5.0),
+                    p(14.5, 13.0),
+                    p(1.5, 13.0),
+                ],
+                stroke,
+            ));
+            painter.line_segment([p(1.5, 7.0), p(14.5, 7.0)], stroke);
         }
         Page::Settings => {
             for (y, knob_x) in [(4.2, 10.3), (8.0, 5.8), (11.8, 11.0)] {

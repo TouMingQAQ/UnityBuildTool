@@ -356,16 +356,22 @@ pub fn draw_vcs_editor(app: &mut AdminApp, ctx: &egui::Context) {
                         .desired_width(380.0),
                 );
             });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("路径").small().color(MUTED));
-                ui.add(
-                    egui::TextEdit::singleline(&mut editor.path)
-                        .hint_text("绝对路径或相对 runtime root 的路径")
-                        .desired_width(300.0),
-                );
-                if ui.add(secondary_button("检测类型")).clicked() {
-                    probe = true;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("仓库路径").small().color(MUTED));
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut editor.path)
+                            .hint_text("绝对路径或相对运行根目录的路径")
+                            .desired_width(ui.available_width().min(330.0)),
+                    )
+                    .changed()
+                {
+                    editor.probe_text.clear();
+                    editor.branches.clear();
                 }
+                probe = ui
+                    .add_enabled(!editor.path.trim().is_empty(), secondary_button("检测类型"))
+                    .clicked();
             });
             if !editor.probe_text.is_empty() {
                 ui.label(

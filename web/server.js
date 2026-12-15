@@ -654,7 +654,7 @@ function finalizeArtifact(profile, ctx, durationMs) {
   if (isAndroid) {
     const bkind = String(ctx.androidBuildKind || 'apk').toLowerCase();
     if (bkind === 'gradleproject' || bkind === 'gradle' || bkind === 'asproject') {
-      // 导出 Android Studio 工程：输出为目录，按 Xcode 工程方式归档（自动 ZIP）
+      // Android Studio 工程保留目录，不参与自动压缩。
       let projDir = ctx.output;
       if (!fs.existsSync(projDir) || !fs.statSync(projDir).isDirectory()) {
         projDir = path.join(ctx.dir, prod + '-ASProject');
@@ -664,26 +664,19 @@ function finalizeArtifact(profile, ctx, durationMs) {
         ['Profile: ' + profile.name, 'Target: Android (Gradle Project)', 'Product: ' + prod,
          'Version: ' + (version || ''), 'BuildNumber: ' + (buildNo != null ? buildNo : ''),
          'DEV: ' + (ctx.dev ? 'true' : 'false'), 'Date: ' + dateStr].join('\n') + '\n', 'utf8');
-      if (autoZip) {
-        kind = 'zip';
-        finalFile = path.join(finalDir, formattedBaseName + '.zip');
-        writeZip(projDir, finalFile, profile.target);
-        sizeBytes = fs.statSync(finalFile).size;
-      } else {
-        kind = 'asproj';
-        finalFile = projDir;
-        try {
-          sizeBytes = collectZipFiles(projDir, profile.target).reduce((acc, f) => {
-            try { return acc + fs.statSync(f).size; } catch { return acc; }
-          }, 0);
-        } catch { sizeBytes = 0; }
-      }
+      kind = 'asproj';
+      finalFile = projDir;
+      try {
+        sizeBytes = collectZipFiles(projDir, profile.target).reduce((acc, f) => {
+          try { return acc + fs.statSync(f).size; } catch { return acc; }
+        }, 0);
+      } catch { sizeBytes = 0; }
     } else {
       kind = 'apk';
       const src = findArtifact(ctx.dir, /\.(apk|aab)$/i);
       if (!src) throw new Error('构建目录中找不到 APK/AAB 产物: ' + ctx.dir);
       const ext = path.extname(src) || '.apk';
-      finalFile = path.join(finalDir, formattedBaseName + ext);
+      finalFile = path.join(finalDir, formattedBaseName.replace(/\.(apk|aab)$/i, '') + ext);
       fs.renameSync(src, finalFile);
       sizeBytes = fs.statSync(finalFile).size;
     }

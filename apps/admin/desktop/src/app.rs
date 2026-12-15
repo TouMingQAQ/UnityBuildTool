@@ -48,17 +48,19 @@ pub enum Page {
     Profiles,
     Check,
     Vcs,
+    Paths,
     Settings,
     Help,
 }
 
 impl Page {
-    pub const ALL: [Page; 7] = [
+    pub const ALL: [Page; 8] = [
         Page::Build,
         Page::Monitor,
         Page::Profiles,
         Page::Check,
         Page::Vcs,
+        Page::Paths,
         Page::Settings,
         Page::Help,
     ];
@@ -70,6 +72,7 @@ impl Page {
             Page::Profiles => "Profile 与节点",
             Page::Check => "环境检测",
             Page::Vcs => "版本管理",
+            Page::Paths => "路径配置",
             Page::Settings => "设置",
             Page::Help => "帮助",
         }
@@ -201,8 +204,9 @@ pub enum PendingKind {
     ProfileRead {
         asset_path: String,
     },
-    ProfileWrite {
+    ProfileVersion {
         asset_path: String,
+        save: bool,
     },
 }
 
@@ -279,6 +283,15 @@ pub struct AiDialog {
     pub text: String,
 }
 
+#[derive(Default)]
+pub struct ProfileVersion {
+    pub source: Value,
+    pub version: String,
+    pub code: String,
+    pub pending: bool,
+    pub error: String,
+}
+
 pub struct PlayerSettingsEditor {
     pub asset_path: String,
     pub product_name: String,
@@ -335,6 +348,7 @@ pub struct BuildNodeEditor {
     pub remember: bool,
     pub vcs_group_ids: Vec<String>,
     pub error: String,
+    pub expanded: [bool; 5],
     pub player: Option<PlayerSettingsEditor>,
 }
 
@@ -369,6 +383,7 @@ impl BuildNodeEditor {
             remember: true,
             vcs_group_ids: Vec::new(),
             error: String::new(),
+            expanded: [false; 5],
             player: None,
         }
     }
@@ -452,6 +467,8 @@ pub struct AdminApp {
     pub vcs_job: Value,
     pub outputs: Vec<Value>,
     pub profiles: Vec<Value>,
+    pub version_tab: String,
+    pub versions: HashMap<String, ProfileVersion>,
     pub scan_summary: String,
     pub ignored_profiles: Vec<Value>,
     pub unity_version: String,
@@ -712,6 +729,8 @@ impl AdminApp {
             vcs_job: Value::Null,
             outputs: Vec::new(),
             profiles: Vec::new(),
+            version_tab: String::new(),
+            versions: HashMap::new(),
             scan_summary: String::new(),
             ignored_profiles: Vec::new(),
             unity_version: String::new(),
@@ -891,6 +910,8 @@ impl AdminApp {
         self.vcs_job = Value::Null;
         self.outputs.clear();
         self.profiles.clear();
+        self.versions.clear();
+        self.version_tab.clear();
         self.scan_summary.clear();
         self.ignored_profiles.clear();
         self.unity_version.clear();
@@ -994,7 +1015,7 @@ impl AdminApp {
                 | PendingKind::VcsStart
                 | PendingKind::StopVcs
                 | PendingKind::ProfileRead { .. }
-                | PendingKind::ProfileWrite { .. }
+                | PendingKind::ProfileVersion { .. }
         ) && entry.project_id.as_deref() != Some(self.selected_project_id.as_str())
             && !matches!(
                 entry.kind,
@@ -1147,6 +1168,7 @@ impl AdminApp {
                 self.load_root();
             }
             PendingKind::Scan => {
+                self.versions.clear();
                 self.profiles = value["profiles"].as_array().cloned().unwrap_or_default();
                 self.ignored_profiles = value["ignored"].as_array().cloned().unwrap_or_default();
                 self.unity_version = value["unityVersion"].as_str().unwrap_or("").to_owned();
@@ -1383,6 +1405,31 @@ impl AdminApp {
             PendingKind::StopVcs => {
                 self.toast("已请求终止版本更新", ToastKind::Info);
             }
+            PendingKind::ProfileVersion { asset_path, save } => {
+                if let Some(profile) = self
+                    .profiles
+                    .iter_mut()
+                    .find(|p| p["assetPath"] == asset_path)
+                {
+                    profile["bundleVersion"] = value["bundleVersion"].clone();
+                    self.versions.insert(
+                        asset_path,
+                        ProfileVersion {
+                            version: value["bundleVersion"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_owned(),
+                            code: value["versionCode"].as_str().unwrap_or_default().to_owned(),
+                            source: value,
+                            ..Default::default()
+                        },
+                    );
+                    self.sync_nodes_with_profiles();
+                    if save {
+                        self.toast("Profile 版本已保存", ToastKind::Ok);
+                    }
+                }
+            }
             PendingKind::ProfileRead { asset_path } => {
                 if let Some(editor) = self.build_editor.as_mut() {
                     if let Some(player) = editor.player.as_mut() {
@@ -1400,25 +1447,6 @@ impl AdminApp {
                             player.fallback = value["fallback"].as_bool().unwrap_or(false);
                             player.path = value["path"].as_str().unwrap_or("").to_owned();
                             player.error.clear();
-                        }
-                    }
-                }
-            }
-            PendingKind::ProfileWrite { asset_path } => {
-                if let Some(editor) = self.build_editor.as_mut() {
-                    if let Some(player) = editor.player.as_mut() {
-                        if player.asset_path == asset_path {
-                            player.loading = false;
-                            player.product_name =
-                                value["productName"].as_str().unwrap_or("").to_owned();
-                            player.company_name =
-                                value["companyName"].as_str().unwrap_or("").to_owned();
-                            player.bundle_version =
-                                value["bundleVersion"].as_str().unwrap_or("").to_owned();
-                            player.revision = value["revision"].as_str().unwrap_or("").to_owned();
-                            player.inherited = value["inherited"].as_bool().unwrap_or(false);
-                            player.error.clear();
-                            self.toast("Player Settings 已写入文件", ToastKind::Ok);
                         }
                     }
                 }
@@ -1453,7 +1481,13 @@ impl AdminApp {
                     ai.text = format!("分析失败：{}", error.message);
                 }
             }
-            PendingKind::ProfileRead { .. } | PendingKind::ProfileWrite { .. } => {
+            PendingKind::ProfileVersion { asset_path, .. } => {
+                if let Some(draft) = self.versions.get_mut(asset_path) {
+                    draft.pending = false;
+                    draft.error = error.message.clone();
+                }
+            }
+            PendingKind::ProfileRead { .. } => {
                 if let Some(editor) = self.build_editor.as_mut() {
                     if let Some(player) = editor.player.as_mut() {
                         player.loading = false;
@@ -1923,6 +1957,17 @@ impl AdminApp {
         let slot = nested_mut(&mut self.config, keys);
         if *slot != value {
             *slot = value;
+            if matches!(keys, ["projectPath"] | ["profileDir"]) {
+                // Drop replies for the previous directory before they can repopulate the list.
+                self.pending
+                    .retain(|_, entry| !matches!(entry.kind, PendingKind::Scan));
+                self.profiles.clear();
+                self.versions.clear();
+                self.version_tab.clear();
+                self.ignored_profiles.clear();
+                self.scan_summary.clear();
+                self.unity_version.clear();
+            }
             self.mark_dirty();
         }
     }
@@ -2042,7 +2087,7 @@ impl AdminApp {
                     .unwrap_or("");
                 let custom_build_dir = node["customBuildDir"].as_str().unwrap_or("");
                 let name_template = node["nameTemplate"].as_str().unwrap_or("");
-                let auto_zip = node["autoZip"]
+                let auto_zip = target != 13 && node["autoZip"]
                     .as_bool()
                     .unwrap_or(defaults["defaultAutoZip"].as_bool().unwrap_or(true));
                 let dev = node["dev"]
@@ -2133,6 +2178,13 @@ impl AdminApp {
 
     pub fn save_check_targets(&mut self) {
         self.set_cfg(&["check", "targets"], json!(self.check_targets));
+    }
+
+    pub fn scanning_profiles(&self) -> bool {
+        self.pending.values().any(|entry| {
+            matches!(entry.kind, PendingKind::Scan)
+                && entry.project_id.as_deref() == Some(self.selected_project_id.as_str())
+        })
     }
 
     pub fn start_scan(&mut self) {
@@ -2944,6 +2996,38 @@ impl AdminApp {
         );
     }
 
+    pub fn request_profile_version(&mut self, save: bool) {
+        let asset_path = self.version_tab.clone();
+        let draft = self.versions.entry(asset_path.clone()).or_default();
+        if draft.pending {
+            return;
+        }
+        let mut body = json!({"assetPath":asset_path});
+        if save {
+            body["versionsOnly"] = json!(true);
+            body["revision"] = draft.source["revision"].clone();
+            body["bundleVersion"] = json!(draft.version.trim());
+            if draft.source["versionCodeEditable"] == true
+                && draft.source["versionCode"] != draft.code.trim()
+            {
+                body["versionCode"] = json!(draft.code.trim().parse::<i64>().ok());
+            }
+        }
+        draft.pending = true;
+        draft.error.clear();
+        self.request(
+            PendingKind::ProfileVersion { asset_path, save },
+            Some(self.selected_project_id.clone()),
+            "POST",
+            if save {
+                "/api/profile-settings/write"
+            } else {
+                "/api/profile-settings/read"
+            },
+            body,
+        );
+    }
+
     pub fn read_player_settings(&mut self) {
         let asset_path = {
             let Some(editor) = &mut self.build_editor else {
@@ -2970,40 +3054,6 @@ impl AdminApp {
             "POST",
             "/api/profile-settings/read",
             json!({"assetPath": asset_path}),
-        );
-    }
-
-    pub fn write_player_settings(&mut self) {
-        let (asset_path, body) = {
-            let Some(editor) = &mut self.build_editor else {
-                return;
-            };
-            let Some(player) = &mut editor.player else {
-                return;
-            };
-            if !player.editable {
-                player.error = "当前文件不可安全编辑，请在 Unity 中启用覆盖".into();
-                return;
-            }
-            let body = json!({
-                "assetPath": player.asset_path,
-                "revision": player.revision,
-                "productName": player.product_name,
-                "companyName": player.company_name,
-                "bundleVersion": player.bundle_version,
-            });
-            player.loading = true;
-            player.error.clear();
-            (player.asset_path.clone(), body)
-        };
-        self.request(
-            PendingKind::ProfileWrite {
-                asset_path: asset_path.clone(),
-            },
-            Some(self.selected_project_id.clone()),
-            "POST",
-            "/api/profile-settings/write",
-            body,
         );
     }
 
@@ -3041,7 +3091,9 @@ impl AdminApp {
             .or_else(|| existing.as_ref().and_then(|node| node["target"].as_i64()))
             .unwrap_or(editor.target);
         let node_id = editor.editing_id.clone().unwrap_or_else(|| unique_id("bn"));
-        let player = editor.player.as_ref();
+        let player = editor.player.as_ref().filter(|p| {
+            !p.loading && p.error.is_empty() && p.asset_path == editor.profile_asset_path
+        });
         let node = json!({
             "id": node_id,
             "name": editor.name.trim(),
@@ -3056,7 +3108,7 @@ impl AdminApp {
             "subtarget": profile["subtarget"].as_i64().unwrap_or(0),
             "customBuildDir": editor.custom_build_dir.trim(),
             "nameTemplate": editor.name_template.trim(),
-            "autoZip": editor.auto_zip,
+            "autoZip": target != 13 && editor.auto_zip,
             "dev": editor.dev,
             "buildAddressables": editor.build_addressables,
             "addressablesMethod": editor.addressables_method.trim(),

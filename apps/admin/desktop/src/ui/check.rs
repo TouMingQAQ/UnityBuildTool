@@ -1,7 +1,7 @@
 use super::{
-    card, cfg_checkbox, cfg_i64, cfg_text, danger_button, draw_log_panel, hint, pill,
-    primary_button, secondary_button, section_title, status_color, status_label, ACCENT, CARD_ALT,
-    ERR, MUTED, OK, WARN,
+    card, cfg_checkbox, cfg_i64, danger_button, draw_log_panel, hint, pill, primary_button,
+    secondary_button, section_title, status_color, status_label, ACCENT, CARD_ALT, ERR, MUTED, OK,
+    WARN,
 };
 use crate::app::{env_targets, AdminApp};
 use eframe::egui;
@@ -50,36 +50,9 @@ fn check_config(ui: &mut egui::Ui, app: &mut AdminApp) {
     card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(RichText::new("检测配置").strong().size(16.0));
-            hint(ui, "可独立于打包工程使用另一个工程副本");
+            hint(ui, "检测工程与 Unity 路径在「路径配置 → 环境检测」中设置。");
         });
         ui.add_space(5.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Unity 工程").small().color(MUTED));
-            cfg_text(
-                ui,
-                app,
-                &["check", "projectPath"],
-                "例如 D:\\UnityProject\\Game 或 ..\\..",
-                480.0,
-            );
-            if ui.small_button("使用构建工程").clicked() {
-                let value = app.cfg_str(&["projectPath"]);
-                app.set_cfg(&["check", "projectPath"], serde_json::json!(value));
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Unity.exe").small().color(MUTED));
-            cfg_text(
-                ui,
-                app,
-                &["check", "unityExe"],
-                "留空则使用构建引擎配置",
-                480.0,
-            );
-            if ui.small_button("自动探测").clicked() {
-                app.request_unity_detect();
-            }
-        });
         ui.horizontal_wrapped(|ui| {
             cfg_i64(
                 ui,
@@ -96,10 +69,6 @@ fn check_config(ui: &mut egui::Ui, app: &mut AdminApp) {
                 "无图形模式 -nographics",
                 true,
             );
-            if ui.small_button("使用构建 Unity 路径").clicked() {
-                let value = app.cfg_str(&["engine", "unityExe"]);
-                app.set_cfg(&["check", "unityExe"], serde_json::json!(value));
-            }
         });
         ui.add_space(6.0);
         ui.label(RichText::new("环境线").small().color(MUTED));
